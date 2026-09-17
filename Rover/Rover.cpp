@@ -131,6 +131,10 @@ const AP_Scheduler::Task Rover::scheduler_tasks[] = {
 #endif
 #if HAL_BUTTON_ENABLED
     SCHED_TASK_CLASS(AP_Button,           &rover.button,           update,          5,  200, 117),
+
+#if MODE_DRONE_SHOW_ENABLED
+    SCHED_TASK_CLASS(AC_DroneShowManager, (AC_DroneShowManager*)&rover.g2.drone_show_manager, update, 50, 100, 155),
+#endif
 #endif
     SCHED_TASK(crash_check,            10,    200, 123),
     SCHED_TASK(cruise_learn_update,    50,    200, 126),
