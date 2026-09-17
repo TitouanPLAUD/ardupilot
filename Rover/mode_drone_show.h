@@ -1,8 +1,25 @@
 #pragma once
 
 #include "mode.h"
+#include <AC_DroneShowManager/AC_DroneShowManager.h>
 
 #if MODE_DRONE_SHOW_ENABLED
+
+
+// Implementation rover du gestionnaire de show. La logique de spectacle
+// reste dans AC_DroneShowManager ; cette classe fournit les acces
+// specifiques au vehicule.
+class AC_DroneShowManager_Rover : public AC_DroneShowManager {
+public:
+    using AC_DroneShowManager::AC_DroneShowManager;
+
+    AC_DroneShowManager_Rover(const AC_DroneShowManager_Rover &other) = delete;
+    AC_DroneShowManager_Rover &operator=(const AC_DroneShowManager_Rover&) = delete;
+
+    bool get_current_location(Location& loc) const override;
+    bool get_current_relative_position_NED_origin(Vector3f& vec) const override;
+    void _request_switch_to_show_mode() override;
+};
 
 // Mode 127 : execution d'un show Skybrush pre-programme.
 // Herite de ModeGuided pour reutiliser le suivi de position du guide.

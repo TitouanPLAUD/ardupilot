@@ -673,10 +673,6 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     AP_SUBGROUPPTR(mode_dock_ptr, "DOCK", 54, ParametersG2, ModeDock),
 #endif
 
-#if MODE_DRONE_SHOW_ENABLED
-    // @Path: mode_drone_show.cpp
-    AP_SUBGROUPPTR(mode_drone_show_ptr, "SHOW", 58, ParametersG2, ModeDroneShow),
-#endif
 
     // @Param: MANUAL_STR_EXPO
     // @DisplayName: Manual Steering Expo
@@ -698,6 +694,12 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @Group: CIRC
     // @Path: mode_circle.cpp
     AP_SUBGROUPINFO(mode_circle, "CIRC", 57, ParametersG2, ModeCircle),
+
+#if MODE_DRONE_SHOW_ENABLED
+    // @Group: SHOW_
+    // @Path: ../libraries/AC_DroneShowManager/AC_DroneShowManager.cpp
+    AP_SUBGROUPINFO(drone_show_manager, "SHOW_", 58, ParametersG2, AC_DroneShowManager),
+#endif
 
     AP_GROUPEND
 };

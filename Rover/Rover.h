@@ -107,6 +107,7 @@ public:
     friend class ModeDock;
 #if MODE_DRONE_SHOW_ENABLED
     friend class ModeDroneShow;
+    friend class AC_DroneShowManager_Rover;
 #endif
 #endif
 
