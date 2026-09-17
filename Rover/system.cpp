@@ -72,8 +72,18 @@ void Rover::init_ardupilot()
     g2.motors.init(get_frame_type());        // init motors including setting servo out channels ranges
     AP::srv().enable_aux_servos();
 
+#if MODE_DRONE_SHOW_ENABLED
+    // creation du repertoire de show sur le systeme de fichiers
+    g2.drone_show_manager.early_init();
+#endif
+
     // init wheel encoders
     g2.wheel_encoder.init();
+
+#if MODE_DRONE_SHOW_ENABLED
+    // initialise drone show subsystem (nullptr : pas de AC_WPNav sur un rover)
+    g2.drone_show_manager.init(nullptr);
+#endif
 
 #if HAL_TORQEEDO_ENABLED
     // init torqeedo motor driver
