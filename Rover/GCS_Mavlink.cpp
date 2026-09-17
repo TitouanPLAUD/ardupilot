@@ -474,6 +474,22 @@ bool GCS_MAVLINK_Rover::try_send_message(enum ap_message id)
         break;
 #endif  // AP_RANGEFINDER_ENABLED
 
+    case MSG_DRONE_SHOW_STATUS: {
+#if MODE_DRONE_SHOW_ENABLED
+        CHECK_PAYLOAD_SIZE(DATA16);
+        rover.g2.drone_show_manager.send_drone_show_status(chan);
+#endif
+        break;
+    }
+
+    case MSG_EXTENDED_DRONE_SHOW_STATUS: {
+#if MODE_DRONE_SHOW_ENABLED
+        CHECK_PAYLOAD_SIZE(DATA96);
+        rover.g2.drone_show_manager.send_extended_drone_show_status(chan);
+#endif
+        break;
+    }
+
     default:
         return GCS_MAVLINK::try_send_message(id);
     }
@@ -792,6 +808,12 @@ MAV_RESULT GCS_MAVLINK_Rover::handle_command_int_packet(const mavlink_command_in
     case MAV_CMD_NAV_SET_YAW_SPEED:
         send_received_message_deprecation_warning("MAV_CMD_NAV_SET_YAW_SPEED");
         return handle_command_nav_set_yaw_speed(packet, msg);
+#endif
+
+#if MODE_DRONE_SHOW_ENABLED
+    case MAV_CMD_USER_1:
+    case MAV_CMD_USER_2:
+        return rover.g2.drone_show_manager.handle_command_int_packet(packet);
 #endif
 
     default:
@@ -1171,6 +1193,9 @@ uint64_t GCS_MAVLINK_Rover::capabilities() const
             MAV_PROTOCOL_CAPABILITY_SET_POSITION_TARGET_LOCAL_NED |
             MAV_PROTOCOL_CAPABILITY_SET_POSITION_TARGET_GLOBAL_INT |
             MAV_PROTOCOL_CAPABILITY_SET_ATTITUDE_TARGET |
+#if MODE_DRONE_SHOW_ENABLED
+            0x4000000 | /* custom extension */
+#endif
             GCS_MAVLINK::capabilities());
 }
 
