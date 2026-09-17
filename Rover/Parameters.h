@@ -345,6 +345,11 @@ public:
     class ModeDock *mode_dock_ptr;
 #endif
 
+#if MODE_DRONE_SHOW_ENABLED
+    // we need a pointer to the mode for the G2 table
+    class ModeDroneShow *mode_drone_show_ptr;
+#endif
+
 #if AP_AVOIDANCE_ENABLED
     // avoidance library
     AC_Avoid avoid;

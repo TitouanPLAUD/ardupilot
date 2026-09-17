@@ -673,6 +673,11 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     AP_SUBGROUPPTR(mode_dock_ptr, "DOCK", 54, ParametersG2, ModeDock),
 #endif
 
+#if MODE_DRONE_SHOW_ENABLED
+    // @Path: mode_drone_show.cpp
+    AP_SUBGROUPPTR(mode_drone_show_ptr, "SHOW", 58, ParametersG2, ModeDroneShow),
+#endif
+
     // @Param: MANUAL_STR_EXPO
     // @DisplayName: Manual Steering Expo
     // @Description: Manual steering expo to allow faster steering when stick at edges
@@ -744,6 +749,9 @@ ParametersG2::ParametersG2(void)
 #endif
 #if MODE_DOCK_ENABLED
     mode_dock_ptr(&rover.mode_dock),
+#if MODE_DRONE_SHOW_ENABLED
+    mode_drone_show_ptr(&rover.mode_drone_show),
+#endif
 #endif
 #if AP_AVOIDANCE_ENABLED
     avoid(),

@@ -51,6 +51,10 @@
 // Dock mode - allows vehicle to dock to a docking target
 #ifndef MODE_DOCK_ENABLED
 # define MODE_DOCK_ENABLED AC_PRECLAND_ENABLED
+
+#ifndef MODE_DRONE_SHOW_ENABLED
+# define MODE_DRONE_SHOW_ENABLED 1
+#endif
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
