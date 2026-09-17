@@ -35,6 +35,19 @@ public:
 
 protected:
     bool _enter() override;
+    void _exit() override;
+
+private:
+    DroneShowModeStage _stage = DroneShowModeStage::DroneShow_Off;
+    uint32_t _last_stage_change_at = 0;
+    bool _motors_started = false;
+
+    void _set_stage(DroneShowModeStage value);
+
+    void initialization_start();
+    void initialization_run();
+    void wait_for_start_time_start();
+    void wait_for_start_time_run();
 };
 
 #endif  // MODE_DRONE_SHOW_ENABLED

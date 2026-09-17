@@ -1248,3 +1248,17 @@ uint8_t GCS_MAVLINK_Rover::high_latency_wind_direction() const
     return 0;
 }
 #endif // HAL_HIGH_LATENCY2_ENABLED
+
+void GCS_MAVLINK_Rover::initialise_custom_message_intervals()
+{
+#if MODE_DRONE_SHOW_ENABLED
+    // En mode drone show, on demarre automatiquement une telemetrie
+    // supplementaire au demarrage pour que la station sol n'ait pas a la regler.
+    const AC_DroneShowManager::TelemetryRequest* request =
+        rover.g2.drone_show_manager.get_preferred_telemetry_messages();
+    while (request && request->ap_msg_id < MSG_LAST) {
+        set_ap_message_interval(request->ap_msg_id, request->interval_msec);
+        request++;
+    }
+#endif
+}
