@@ -26,6 +26,7 @@ public:
 class ModeDroneShow : public ModeGuided
 {
 public:
+    bool allows_arming() const override;
     Number mode_number() const override { return Number::DRONE_SHOW; }
     const char *name4() const override { return "SHOW"; }
 

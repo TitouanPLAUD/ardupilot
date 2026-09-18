@@ -259,6 +259,17 @@ void ModeDroneShow::performing_run()
 }
 
 // vehicule de surface : arret sur place
+bool ModeDroneShow::allows_arming() const
+{
+    // ARBL : pas d armement en mode show sans show charge, plausible,
+    // avec origine et orientation reglees par le serveur
+    const AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+    return mgr.loaded_show_data_successfully() &&
+        mgr.is_trajectory_plausible() &&
+        mgr.has_explicit_show_origin_set_by_user() &&
+        mgr.has_explicit_show_orientation_set_by_user();
+}
+
 void ModeDroneShow::loiter_start()
 {
     _set_stage(DroneShowModeStage::DroneShow_Loiter);
