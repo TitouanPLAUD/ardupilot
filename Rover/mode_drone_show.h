@@ -41,6 +41,7 @@ private:
     DroneShowModeStage _stage = DroneShowModeStage::DroneShow_Off;
     uint32_t _last_stage_change_at = 0;
     bool _motors_started = false;
+    uint32_t _prevent_arming_until_msec = 0;
 
     void _set_stage(DroneShowModeStage value);
 
@@ -48,6 +49,11 @@ private:
     void initialization_run();
     void wait_for_start_time_start();
     void wait_for_start_time_run();
+    void takeoff_start();
+    void error_start();
+    void error_run();
+    bool try_to_start_motors_if_prepared_to_take_off();
+    bool start_motors_if_not_running();
 };
 
 #endif  // MODE_DRONE_SHOW_ENABLED

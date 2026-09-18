@@ -51,6 +51,10 @@ void ModeDroneShow::update()
         wait_for_start_time_run();
         break;
 
+    case DroneShowModeStage::DroneShow_Error:
+        error_run();
+        break;
+
     default:
         break;
     }
@@ -85,7 +89,98 @@ void ModeDroneShow::wait_for_start_time_start()
 
 void ModeDroneShow::wait_for_start_time_run()
 {
-    // squelette : la transition vers Performing reste a implementer
+    AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+    float time_until_takeoff_sec = mgr.get_time_until_takeoff_sec();
+    float time_since_takeoff_sec = -time_until_takeoff_sec;
+    const float latest_attempt_after_takeoff_sec = 5.0f;
+
+    if (mgr.has_authorization_to_start_motors()) {
+        if (time_until_takeoff_sec <= 8 && _motors_started == false) {
+            // tentative de demarrage a T-8, abandon a T+5
+            if (time_since_takeoff_sec < latest_attempt_after_takeoff_sec) {
+                if (try_to_start_motors_if_prepared_to_take_off()) {
+                    _motors_started = true;
+                }
+            } else {
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Failed to start motors, giving up");
+                error_start();
+            }
+        }
+
+        if (time_until_takeoff_sec <= 0 && _motors_started) {
+            takeoff_start();
+        }
+    } else {
+        // autorisation retiree : on arrete les moteurs si on les avait demarres
+        if (_motors_started) {
+            if (AP::arming().is_armed()) {
+                AP::arming().disarm(AP_Arming::Method::SCRIPTING);
+            }
+            _motors_started = false;
+        }
+    }
+}
+
+// vehicule de surface : pas de montee, on passe directement a l execution
+void ModeDroneShow::takeoff_start()
+{
+    AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+
+    if (rover.current_loc.initialised() == false) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Failed to start, no known location");
+        error_start();
+        return;
+    }
+
+    // le gestionnaire peut annuler si origine ou orientation manquent
+    if (mgr.notify_takeoff_attempt() == false) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Start cancelled by show manager");
+        error_start();
+        return;
+    }
+
+    _set_stage(DroneShowModeStage::DroneShow_Takeoff);
+
+    if (mgr.is_motor_output_disabled()) {
+        return;
+    }
+}
+
+void ModeDroneShow::error_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Error);
+}
+
+void ModeDroneShow::error_run()
+{
+    // rester desarme meme si quelqu un tente un armement distant
+    if (AP::arming().is_armed()) {
+        AP::arming().disarm(AP_Arming::Method::SCRIPTING);
+    }
+}
+
+bool ModeDroneShow::try_to_start_motors_if_prepared_to_take_off()
+{
+    return rover.g2.drone_show_manager.is_prepared_to_take_off() && start_motors_if_not_running();
+}
+
+bool ModeDroneShow::start_motors_if_not_running()
+{
+    bool success = false;
+
+    if (rover.g2.drone_show_manager.is_motor_output_disabled()) {
+        success = true;
+    } else if (AP::arming().is_armed()) {
+        success = true;
+    } else if (_prevent_arming_until_msec > AP_HAL::millis()) {
+        // armement bloque suite a un echec recent
+    } else if (AP::arming().arm(AP_Arming::Method::SCRIPTING, true)) {
+        success = true;
+    } else {
+        _prevent_arming_until_msec = AP_HAL::millis() + 1000;
+    }
+
+    return success;
 }
 
 #endif  // MODE_DRONE_SHOW_ENABLED
