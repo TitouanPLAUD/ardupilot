@@ -50,6 +50,12 @@ private:
     void wait_for_start_time_start();
     void wait_for_start_time_run();
     void takeoff_start();
+    void takeoff_run();
+    void performing_start();
+    void performing_run();
+    void landing_start();
+    void landing_run();
+    void landed_start();
     void error_start();
     void error_run();
     bool try_to_start_motors_if_prepared_to_take_off();

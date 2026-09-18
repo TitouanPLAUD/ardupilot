@@ -51,6 +51,18 @@ void ModeDroneShow::update()
         wait_for_start_time_run();
         break;
 
+    case DroneShowModeStage::DroneShow_Takeoff:
+        takeoff_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_Performing:
+        performing_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_Landing:
+        landing_run();
+        break;
+
     case DroneShowModeStage::DroneShow_Error:
         error_run();
         break;
@@ -144,6 +156,55 @@ void ModeDroneShow::takeoff_start()
     if (mgr.is_motor_output_disabled()) {
         return;
     }
+}
+
+// vehicule de surface : rien a attendre, on enchaine sur l execution
+void ModeDroneShow::takeoff_run()
+{
+    AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+
+    if (mgr.is_collective_rth_triggered()) {
+        landing_start();
+        return;
+    }
+
+    if (mgr.is_motor_output_disabled() == false && AP::arming().is_armed() == false) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Motors disarmed during takeoff");
+        error_start();
+        return;
+    }
+
+    performing_start();
+}
+
+void ModeDroneShow::performing_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Performing);
+}
+
+void ModeDroneShow::performing_run()
+{
+    // squelette : transmission des consignes a ModeGuided a implementer
+}
+
+// vehicule de surface : arret sur place
+void ModeDroneShow::landing_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Landing);
+}
+
+void ModeDroneShow::landing_run()
+{
+    if (AP::arming().is_armed()) {
+        AP::arming().disarm(AP_Arming::Method::SCRIPTING);
+    }
+    landed_start();
+}
+
+void ModeDroneShow::landed_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Landed);
+    _motors_started = false;
 }
 
 void ModeDroneShow::error_start()
