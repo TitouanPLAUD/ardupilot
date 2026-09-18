@@ -182,9 +182,62 @@ void ModeDroneShow::performing_start()
     _set_stage(DroneShowModeStage::DroneShow_Performing);
 }
 
+bool ModeDroneShow::send_guided_mode_command_during_performance(bool& reached_end)
+{
+    AC_DroneShowManager::GuidedModeCommand command;
+    AC_DroneShowManager* show_manager = &rover.g2.drone_show_manager;
+
+    reached_end = false;
+
+    // 3e argument (verrou altitude) volontairement omis : risque AMDEC 3
+    if (!show_manager->get_current_guided_mode_command_to_send(command, AP::ahrs().yaw_sensor)) {
+        // Pas de consigne disponible : on immobilise le bateau
+        set_desired_turn_rate_and_speed(0, 0);
+        return false;
+    }
+
+    if (command.reached_end) {
+        reached_end = true;
+        return true;
+    }
+
+    if (!show_manager->is_motor_output_disabled()) {
+        // command.pos : cm, NEU, relatif a l origine EKF ; z ignore
+        const Location target(Vector3f{command.pos.x, command.pos.y, 0.0f}, Location::AltFrame::ABOVE_ORIGIN);
+        if (!set_desired_location(target)) {
+            return false;
+        }
+    }
+
+    show_manager->notify_guided_mode_command_sent(command);
+    return true;
+}
+
 void ModeDroneShow::performing_run()
 {
-    // squelette : transmission des consignes a ModeGuided a implementer
+    static uint32_t last_guided_command_attempted_at = 0;
+    const uint32_t now = AP_HAL::millis();
+    AC_DroneShowManager* show_manager = &rover.g2.drone_show_manager;
+    bool should_exit_mode = false;
+    bool reached_end = false;
+
+    if (now - last_guided_command_attempted_at >= show_manager->get_controller_update_delta_msec()) {
+        if (!send_guided_mode_command_during_performance(reached_end)) {
+            gcs().send_text(MAV_SEVERITY_ERROR, "Failed to send guided mode command");
+            should_exit_mode = true;
+        }
+        last_guided_command_attempted_at = now;
+    }
+
+    // ModeGuided::update() est appele par update() apres le switch : ne pas le rappeler ici
+
+    if (!show_manager->is_motor_output_disabled() && !AP::arming().is_armed()) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Motors disarmed during show");
+        error_start();
+    } else if (should_exit_mode || reached_end) {
+        // Loiter non porte : arret et desarmement
+        landing_start();
+    }
 }
 
 // vehicule de surface : arret sur place
