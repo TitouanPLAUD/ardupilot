@@ -110,6 +110,8 @@ void ModeDroneShow::initialization_run()
 
 void ModeDroneShow::wait_for_start_time_start()
 {
+    _home_refreshed_before_arming = false;
+
     _set_stage(DroneShowModeStage::DroneShow_WaitForStartTime);
     _motors_started = false;
 }
@@ -122,6 +124,16 @@ void ModeDroneShow::wait_for_start_time_run()
     const float latest_attempt_after_takeoff_sec = 5.0f;
 
     if (mgr.has_authorization_to_start_motors()) {
+        // ARBL : recalage du home a T-10, une seule fois. Si le mode a ete
+        // active avant que l EKF utilise le GPS, le recalage a l entree du mode
+        // a echoue et la cloture d altitude bloquerait l armement (AMDEC 12).
+        if (time_until_takeoff_sec <= 10 && !_home_refreshed_before_arming && !AP::arming().is_armed()) {
+            if (!rover.set_home_to_current_location(false)) {
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: home not updated at T-10");
+            }
+            _home_refreshed_before_arming = true;
+        }
+
         if (time_until_takeoff_sec <= 8 && _motors_started == false) {
             // tentative de demarrage a T-8, abandon a T+5
             if (time_since_takeoff_sec < latest_attempt_after_takeoff_sec) {

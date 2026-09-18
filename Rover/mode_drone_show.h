@@ -42,6 +42,7 @@ private:
     DroneShowModeStage _stage = DroneShowModeStage::DroneShow_Off;
     uint32_t _last_stage_change_at = 0;
     bool _motors_started = false;
+    bool _home_refreshed_before_arming = false;
     uint32_t _prevent_arming_until_msec = 0;
 
     void _set_stage(DroneShowModeStage value);
