@@ -85,6 +85,17 @@ void ModeDroneShow::_set_stage(DroneShowModeStage value)
 void ModeDroneShow::initialization_start()
 {
     _set_stage(DroneShowModeStage::DroneShow_Init);
+
+    // ARBL : le rover fixe son home au demarrage, avant que l altitude soit
+    // connue (home a ~0 m AMSL). La cloture d altitude reimposee par le serveur
+    // (FENCE_TYPE = 7) est alors en infraction et bloque l armement a T-8.
+    // On recale le home sur la position courante tant que le rover est desarme.
+    // Voir AMDEC risque 12.
+    if (!AP::arming().is_armed()) {
+        if (!rover.set_home_to_current_location(false)) {
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: home not updated");
+        }
+    }
 }
 
 void ModeDroneShow::initialization_run()
