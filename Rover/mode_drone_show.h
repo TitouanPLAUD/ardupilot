@@ -53,6 +53,8 @@ private:
     void takeoff_run();
     void performing_start();
     void performing_run();
+    void loiter_start();
+    void loiter_run();
     bool send_guided_mode_command_during_performance(bool& reached_end) WARN_IF_UNUSED;
     void landing_start();
     void landing_run();

@@ -59,6 +59,10 @@ void ModeDroneShow::update()
         performing_run();
         break;
 
+    case DroneShowModeStage::DroneShow_Loiter:
+        loiter_run();
+        break;
+
     case DroneShowModeStage::DroneShow_Landing:
         landing_run();
         break;
@@ -245,13 +249,37 @@ void ModeDroneShow::performing_run()
     if (!show_manager->is_motor_output_disabled() && !AP::arming().is_armed()) {
         gcs().send_text(MAV_SEVERITY_CRITICAL, "Motors disarmed during show");
         error_start();
-    } else if (should_exit_mode || reached_end) {
-        // Loiter non porte : arret et desarmement
+    } else if (should_exit_mode) {
+        // anomalie : on tient la position, arme
+        loiter_start();
+    } else if (reached_end) {
+        // fin normale du show : arret et desarmement
         landing_start();
     }
 }
 
 // vehicule de surface : arret sur place
+void ModeDroneShow::loiter_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Loiter);
+
+    // ARBL : repli sur anomalie. Le bateau reste arme et tient sa position
+    // (sous-mode Loiter du ModeGuided) au lieu de desarmer et de deriver.
+    if (!start_loiter()) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: loiter failed, stopping");
+        set_desired_turn_rate_and_speed(0, 0);
+    }
+}
+
+void ModeDroneShow::loiter_run()
+{
+    // ModeGuided::update(), appele apres le switch, execute le sous-mode Loiter
+    if (!AP::arming().is_armed()) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Motors disarmed during loiter");
+        error_start();
+    }
+}
+
 void ModeDroneShow::landing_start()
 {
     _set_stage(DroneShowModeStage::DroneShow_Landing);
