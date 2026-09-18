@@ -901,6 +901,19 @@ void GCS_MAVLINK_Rover::handle_message(const mavlink_message_t &msg)
         handle_set_position_target_global_int(msg);
         break;
 
+#if MODE_DRONE_SHOW_ENABLED
+    case MAVLINK_MSG_ID_DATA16:
+    case MAVLINK_MSG_ID_DATA32:
+    case MAVLINK_MSG_ID_DATA64:
+    case MAVLINK_MSG_ID_DATA96:
+    case MAVLINK_MSG_ID_LED_CONTROL:
+        if (rover.g2.drone_show_manager.handle_message(chan, msg) == false) {
+            // conserver le comportement d origine
+            GCS_MAVLINK::handle_message(msg);
+        }
+        break;
+#endif
+
     default:
         GCS_MAVLINK::handle_message(msg);
         break;
