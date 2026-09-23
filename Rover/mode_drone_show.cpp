@@ -238,16 +238,18 @@ bool ModeDroneShow::send_guided_mode_command_during_performance(bool& reached_en
         // hors freinages brutaux. L horizon optimal croit avec la vitesse
         // (1,5 s a 1,1 m/s ; 2,5 s a 2,1 m/s), 2,0 s est le compromis.
         // command.acc n est jamais renseigne par la bibliotheque : terme inutile.
-        // PROVISOIRE : valeur lue dans WP_JERK, inutilise en mode guide.
-        // A remplacer par un parametre SHOW_LOOKAHEAD une fois connues les
-        // vitesses reelles des drones (question 2 a Ronan).
-        const float t_antic = rover.g2.wp_nav.get_default_jerk();
+        // Horizon fixe a 1 s : l amplitude se regle par SHOW_VEL_FF_GAIN, qui
+        // multiplie command.vel en amont (AC_DroneShowManager.cpp ~247) et dont
+        // c est le role. Gain 2,0 = comportement mesure le 23/09 (ecart < 1 m).
+        // Necessite SHOW_CTRL_MODE = 1. Gain 0 desactive l anticipation.
+        const float t_antic = 1.0f;
         const float cx = command.pos.x + command.vel.x * t_antic;
         const float cy = command.pos.y + command.vel.y * t_antic;
         const Location target(Vector3f{cx, cy, 0.0f}, Location::AltFrame::ABOVE_ORIGIN);
         if (!set_desired_location(target)) {
             return false;
         }
+
 
     }
 
