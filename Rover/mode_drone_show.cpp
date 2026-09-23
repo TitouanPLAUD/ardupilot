@@ -229,11 +229,26 @@ bool ModeDroneShow::send_guided_mode_command_during_performance(bool& reached_en
     }
 
     if (!show_manager->is_motor_output_disabled()) {
-        // command.pos : cm, NEU, relatif a l origine EKF ; z ignore
-        const Location target(Vector3f{command.pos.x, command.pos.y, 0.0f}, Location::AltFrame::ABOVE_ORIGIN);
+        // ANTICIPATION ARBL (temporaire, duree en s lue dans WP_JERK) :
+        // on vise ou le show sera dans t secondes, pour compenser le retard
+        // de poursuite. command.vel : cm/s, NEU, meme repere que pos.
+        // ARBL : horizon d anticipation, en secondes. On vise ou le show sera
+        // dans t secondes pour compenser le retard de poursuite du rover.
+        // Mesure du 23/09 en SITL : ecart 5,6 m sans anticipation, < 1 m a 2,0 s
+        // hors freinages brutaux. L horizon optimal croit avec la vitesse
+        // (1,5 s a 1,1 m/s ; 2,5 s a 2,1 m/s), 2,0 s est le compromis.
+        // command.acc n est jamais renseigne par la bibliotheque : terme inutile.
+        // PROVISOIRE : valeur lue dans WP_JERK, inutilise en mode guide.
+        // A remplacer par un parametre SHOW_LOOKAHEAD une fois connues les
+        // vitesses reelles des drones (question 2 a Ronan).
+        const float t_antic = rover.g2.wp_nav.get_default_jerk();
+        const float cx = command.pos.x + command.vel.x * t_antic;
+        const float cy = command.pos.y + command.vel.y * t_antic;
+        const Location target(Vector3f{cx, cy, 0.0f}, Location::AltFrame::ABOVE_ORIGIN);
         if (!set_desired_location(target)) {
             return false;
         }
+
     }
 
     show_manager->notify_guided_mode_command_sent(command);
