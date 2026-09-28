@@ -229,25 +229,39 @@ bool ModeDroneShow::send_guided_mode_command_during_performance(bool& reached_en
     }
 
     if (!show_manager->is_motor_output_disabled()) {
-        // ANTICIPATION ARBL (temporaire, duree en s lue dans WP_JERK) :
-        // on vise ou le show sera dans t secondes, pour compenser le retard
-        // de poursuite. command.vel : cm/s, NEU, meme repere que pos.
-        // ARBL : horizon d anticipation, en secondes. On vise ou le show sera
-        // dans t secondes pour compenser le retard de poursuite du rover.
-        // Mesure du 23/09 en SITL : ecart 5,6 m sans anticipation, < 1 m a 2,0 s
-        // hors freinages brutaux. L horizon optimal croit avec la vitesse
-        // (1,5 s a 1,1 m/s ; 2,5 s a 2,1 m/s), 2,0 s est le compromis.
-        // command.acc n est jamais renseigne par la bibliotheque : terme inutile.
-        // Horizon fixe a 1 s : l amplitude se regle par SHOW_VEL_FF_GAIN, qui
-        // multiplie command.vel en amont (AC_DroneShowManager.cpp ~247) et dont
-        // c est le role. Gain 2,0 = comportement mesure le 23/09 (ecart < 1 m).
-        // Necessite SHOW_CTRL_MODE = 1. Gain 0 desactive l anticipation.
-        const float t_antic = 1.0f;
-        const float cx = command.pos.x + command.vel.x * t_antic;
-        const float cy = command.pos.y + command.vel.y * t_antic;
-        const Location target(Vector3f{cx, cy, 0.0f}, Location::AltFrame::ABOVE_ORIGIN);
-        if (!set_desired_location(target)) {
+        // SUIVI ARBL v2 : cap vers le show + vitesse du show corrigee du retard.
+        // Remplace la visee d'un point anticipe (retard ~1 s constant, AMDEC 29).
+        // Requiert SHOW_VEL_FF_GAIN = 1 : command.vel = vitesse reelle du show.
+        Vector3f reel_cm;
+        if (!rover.current_loc.get_vector_from_origin_NEU(reel_cm)) {
+            set_desired_turn_rate_and_speed(0, 0);
             return false;
+        }
+        const Vector2f pos_m(command.pos.x * 0.01f, command.pos.y * 0.01f);
+        const Vector2f vel_ms(command.vel.x * 0.01f, command.vel.y * 0.01f);
+        const Vector2f reel_m(reel_cm.x * 0.01f, reel_cm.y * 0.01f);
+        const Vector2f err = pos_m - reel_m;   // du bateau vers le point du show (m)
+        const float v_show = vel_ms.length();
+        const float k_pos = 0.5f;              // 1/s : rattrapage du retard
+        const float t_look = 1.0f;             // s : visee devant pour le cap
+        const float r_arret = 0.3f;            // m : rayon d'immobilisation
+        float vitesse;
+        Vector2f visee;
+        if (v_show > 0.05f) {
+            const float e_long = err * (vel_ms / v_show);   // > 0 : bateau en retard
+            vitesse = v_show + k_pos * e_long;
+            visee = err + vel_ms * t_look;
+        } else {
+            const float d = err.length();
+            vitesse = (d > r_arret) ? k_pos * d : 0.0f;
+            visee = err;
+        }
+        vitesse = constrain_float(vitesse, 0.0f, g2.wp_nav.get_default_speed());
+        if (vitesse > 0.0f && visee.length() > 0.05f) {
+            const float cap_cd = wrap_360_cd(degrees(atan2f(visee.y, visee.x)) * 100.0f);
+            set_desired_heading_and_speed(cap_cd, vitesse);
+        } else {
+            set_desired_turn_rate_and_speed(0, 0);
         }
 
 
