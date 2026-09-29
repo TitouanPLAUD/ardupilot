@@ -16,7 +16,10 @@ bool AC_DroneShowManager_Rover::get_current_relative_position_NED_origin(Vector3
 
 void AC_DroneShowManager_Rover::_request_switch_to_show_mode()
 {
-    rover.set_mode(Mode::Number::DRONE_SHOW, ModeReason::MISSION_CMD);
+    // comme ArduCopter : jamais de bascule en mode show si le bateau est arme (risque 40)
+    if (!AP::arming().is_armed()) {
+        rover.set_mode(Mode::Number::DRONE_SHOW, ModeReason::MISSION_CMD);
+    }
 }
 
 // --- ModeDroneShow ---
