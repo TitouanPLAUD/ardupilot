@@ -284,6 +284,15 @@ bool Rover::set_mode(const uint8_t new_mode, ModeReason reason)
 
 bool Rover::set_mode(Mode::Number new_mode, ModeReason reason)
 {
+#if MODE_DRONE_SHOW_ENABLED
+    // Skybrush Live (HOLD / HOLD ALL) envoie le mode copter POSHOLD = 16,
+    // qui vaut INITIALISING sur Rover et est TOUJOURS refuse (_enter() == false).
+    // On le traduit en HOLD pour les seules demandes d'une station sol (risque 25).
+    if (new_mode == Mode::Number::INITIALISING && reason == ModeReason::GCS_COMMAND) {
+        gcs().send_text(MAV_SEVERITY_INFO, "Show: mode 16 (POSHOLD) -> HOLD");
+        new_mode = Mode::Number::HOLD;
+    }
+#endif
     Mode *mode = rover.mode_from_mode_num(new_mode);
     if (mode == nullptr) {
         notify_no_such_mode((uint8_t)new_mode);
