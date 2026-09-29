@@ -25,8 +25,37 @@ void AC_DroneShowManager_Rover::_request_switch_to_show_mode()
 // --- ModeDroneShow ---
 
 const AP_Param::GroupInfo ModeDroneShow::var_info[] = {
+    // @Param: KPOS
+    // @DisplayName: Show tracking catch-up gain
+    // @Description: Rattrapage du retard le long de la trajectoire : vitesse = vitesse du show + KPOS x retard ; aussi gain d'approche sous RSTOP
+    // @Units: 1/s
+    // @Range: 0 2
+    // @User: Advanced
+    AP_GROUPINFO("KPOS", 1, ModeDroneShow, _trk_kpos, 0.5f),
+
+    // @Param: TLOOK
+    // @DisplayName: Show tracking look-ahead time
+    // @Description: Horizon de visee pour le cap : le bateau vise le point du show TLOOK secondes devant
+    // @Units: s
+    // @Range: 0.2 5
+    // @User: Advanced
+    AP_GROUPINFO("TLOOK", 2, ModeDroneShow, _trk_tlook, 1.0f),
+
+    // @Param: RSTOP
+    // @DisplayName: Show tracking stop radius
+    // @Description: Sous cette distance au point du show immobile, consigne de vitesse nulle
+    // @Units: m
+    // @Range: 0 2
+    // @User: Advanced
+    AP_GROUPINFO("RSTOP", 3, ModeDroneShow, _trk_rstop, 0.3f),
+
     AP_GROUPEND
 };
+
+ModeDroneShow::ModeDroneShow() : ModeGuided()
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
 
 bool ModeDroneShow::_enter()
 {
@@ -245,9 +274,9 @@ bool ModeDroneShow::send_guided_mode_command_during_performance(bool& reached_en
         const Vector2f reel_m(reel_cm.x * 0.01f, reel_cm.y * 0.01f);
         const Vector2f err = pos_m - reel_m;   // du bateau vers le point du show (m)
         const float v_show = vel_ms.length();
-        const float k_pos = 0.5f;              // 1/s : rattrapage du retard
-        const float t_look = 1.0f;             // s : visee devant pour le cap
-        const float r_arret = 0.3f;            // m : rayon d'immobilisation
+        const float k_pos = _trk_kpos.get();   // 1/s, SHTRK_
+        const float t_look = _trk_tlook.get();   // s, SHTRK_
+        const float r_arret = _trk_rstop.get();   // m, SHTRK_
         float vitesse;
         Vector2f visee;
         if (v_show > 0.05f) {

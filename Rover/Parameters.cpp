@@ -699,6 +699,10 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @Group: SHOW_
     // @Path: ../libraries/AC_DroneShowManager/AC_DroneShowManager.cpp
     AP_SUBGROUPINFO(drone_show_manager, "SHOW_", 58, ParametersG2, AC_DroneShowManager),
+
+    // @Group: SHTRK_
+    // @Path: mode_drone_show.cpp
+    AP_SUBGROUPPTR(mode_drone_show_ptr, "SHTRK_", 59, ParametersG2, ModeDroneShow),
 #endif
 
     AP_GROUPEND
