@@ -151,6 +151,13 @@ void Rover::init_ardupilot()
     if (initial_mode == nullptr) {
         initial_mode = &mode_initializing;
     }
+#if MODE_DRONE_SHOW_ENABLED
+    // ARBL : demarrage direct en mode show si SHOW_MODE_BOOT bit 1 (comme ArduCopter).
+    // Le recalage du home a T-10 couvre le demarrage avant le fix GPS (AMDEC 12).
+    if (g2.drone_show_manager.should_switch_to_show_mode_at_boot()) {
+        initial_mode = &mode_drone_show;
+    }
+#endif
     set_mode(*initial_mode, ModeReason::INITIALISED);
 
     // initialise rc channels
