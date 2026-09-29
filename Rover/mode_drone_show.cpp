@@ -172,6 +172,12 @@ void ModeDroneShow::wait_for_start_time_run()
                 if (try_to_start_motors_if_prepared_to_take_off()) {
                     _motors_started = true;
                 }
+            } else if (AP::arming().is_armed()) {
+                // ARBL (risque 26) : retour en mode show apres la fenetre de depart,
+                // bateau deja arme donc sur l eau : on tient la position (Loiter)
+                // au lieu de passer en Error, qui desarme et laisse deriver.
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: late re-entry, holding position");
+                loiter_start();
             } else {
                 gcs().send_text(MAV_SEVERITY_CRITICAL, "Failed to start motors, giving up");
                 error_start();
