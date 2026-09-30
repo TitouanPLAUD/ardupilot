@@ -49,6 +49,22 @@ const AP_Param::GroupInfo ModeDroneShow::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("RSTOP", 3, ModeDroneShow, _trk_rstop, 0.3f),
 
+    // @Param: TRDIST
+    // @DisplayName: Pre-show transit max distance
+    // @Description: Distance maximale du trajet autonome vers le point de depart du show apres armement par l operateur. Au-dela, le bateau tient sa position et alerte
+    // @Units: m
+    // @Range: 0 300
+    // @User: Advanced
+    AP_GROUPINFO("TRDIST", 4, ModeDroneShow, _trk_trdist, 150.0f),
+
+    // @Param: TRVEL
+    // @DisplayName: Pre-show transit speed
+    // @Description: Vitesse maximale du trajet autonome ponton -> point de depart du show
+    // @Units: m/s
+    // @Range: 0.1 1.5
+    // @User: Advanced
+    AP_GROUPINFO("TRVEL", 5, ModeDroneShow, _trk_trvel, 0.8f),
+
     AP_GROUPEND
 };
 
@@ -444,21 +460,21 @@ void ModeDroneShow::hold_start(const Location& target, float vmax)
 
 void ModeDroneShow::hold_start_at_takeoff_position()
 {
-    const float distance_max = 10.0f;   // m : au-dela, on ne traverse pas le plan d eau
+    const float distance_max = _trk_trdist.get();   // m : SHTRK_TRDIST, au-dela on ne bouge pas
     Location place;
     if (!rover.g2.drone_show_manager.get_global_takeoff_position(place)) {
-        gcs().send_text(MAV_SEVERITY_WARNING, "Show: slot unknown, holding here");
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: start point unknown, holding here");
         hold_start(rover.current_loc, 0.3f);
         return;
     }
     const float d = rover.current_loc.get_distance(place);
     if (d > distance_max) {
-        gcs().send_text(MAV_SEVERITY_WARNING, "Show: slot %.0fm away, holding here", (double)d);
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: start point %.0fm away (> TRDIST), holding here", (double)d);
         hold_start(rover.current_loc, 0.3f);
         return;
     }
-    gcs().send_text(MAV_SEVERITY_WARNING, "Show: going to slot (%.1fm)", (double)d);
-    hold_start(place, 0.3f);
+    gcs().send_text(MAV_SEVERITY_WARNING, "Show: going to start point (%.0fm)", (double)d);
+    hold_start(place, _trk_trvel.get());
 }
 
 void ModeDroneShow::hold_run()
@@ -475,7 +491,7 @@ void ModeDroneShow::hold_run()
         set_desired_turn_rate_and_speed(0.0f, 0.0f);
         if (!_hold_announced) {
             _hold_announced = true;
-            gcs().send_text(MAV_SEVERITY_WARNING, "Show: at slot");
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
         }
     }
 }

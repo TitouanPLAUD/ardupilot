@@ -44,6 +44,8 @@ private:
     AP_Float _trk_kpos;     // SHTRK_KPOS
     AP_Float _trk_tlook;    // SHTRK_TLOOK
     AP_Float _trk_rstop;    // SHTRK_RSTOP
+    AP_Float _trk_trdist;   // SHTRK_TRDIST
+    AP_Float _trk_trvel;    // SHTRK_TRVEL
     DroneShowModeStage _stage = DroneShowModeStage::DroneShow_Off;
     uint32_t _last_stage_change_at = 0;
     bool _motors_started = false;
