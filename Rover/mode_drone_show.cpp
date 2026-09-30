@@ -99,6 +99,13 @@ void ModeDroneShow::update()
         landing_run();
         break;
 
+    case DroneShowModeStage::DroneShow_Landed:
+        // ARBL : fin de show, tenue de place au ponton
+        if (_hold_active) {
+            hold_run();
+        }
+        break;
+
     case DroneShowModeStage::DroneShow_Error:
         error_run();
         break;
@@ -146,6 +153,8 @@ void ModeDroneShow::wait_for_start_time_start()
 
     _set_stage(DroneShowModeStage::DroneShow_WaitForStartTime);
     _motors_started = false;
+    _hold_active = false;
+    _armed_by_operator = false;
 }
 
 void ModeDroneShow::wait_for_start_time_run()
@@ -154,6 +163,19 @@ void ModeDroneShow::wait_for_start_time_run()
     float time_until_takeoff_sec = mgr.get_time_until_takeoff_sec();
     float time_since_takeoff_sec = -time_until_takeoff_sec;
     const float latest_attempt_after_takeoff_sec = 5.0f;
+
+    // ARBL : bateau mis a l eau et arme par l operateur avant le depart :
+    // il rejoint sa place (premier point de sa trajectoire) et s y tient jusqu a T0.
+    if (AP::arming().is_armed() && !_motors_started && !_hold_active) {
+        _armed_by_operator = true;
+        hold_start_at_takeoff_position();
+    } else if (!AP::arming().is_armed()) {
+        _hold_active = false;
+        _armed_by_operator = false;
+    }
+    if (_hold_active) {
+        hold_run();
+    }
 
     if (mgr.has_authorization_to_start_motors()) {
         // ARBL : recalage du home a T-10, une seule fois. Si le mode a ete
@@ -190,7 +212,7 @@ void ModeDroneShow::wait_for_start_time_run()
     } else {
         // autorisation retiree : on arrete les moteurs si on les avait demarres
         if (_motors_started) {
-            if (AP::arming().is_armed()) {
+            if (AP::arming().is_armed() && !_armed_by_operator) {   // ARBL : sur l eau, on garde la tenue de place
                 AP::arming().disarm(AP_Arming::Method::SCRIPTING);
             }
             _motors_started = false;
@@ -379,10 +401,57 @@ void ModeDroneShow::landing_start()
 
 void ModeDroneShow::landing_run()
 {
+    // ARBL : fin de show sur l eau. Le bateau reste arme et tient sa place (retour au ponton) ;
+    // le desarmement est laisse a l operateur au moment de recuperer le bateau.
+    _hold_active = false;
     if (AP::arming().is_armed()) {
-        AP::arming().disarm(AP_Arming::Method::SCRIPTING);
+        gcs().send_text(MAV_SEVERITY_INFO, "Show: end, holding position");
+        hold_start(rover.current_loc, 0.3f);
     }
     landed_start();
+}
+
+// ARBL : tenue de place active. Meme loi que le suivi de show : cap vers la cible,
+// vitesse = SHTRK_KPOS x distance plafonnee a vmax, arret sous SHTRK_RSTOP.
+void ModeDroneShow::hold_start(const Location& target, float vmax)
+{
+    _hold_target = target;
+    _hold_vmax = vmax;
+    _hold_active = true;
+}
+
+void ModeDroneShow::hold_start_at_takeoff_position()
+{
+    const float distance_max = 10.0f;   // m : au-dela, on ne traverse pas le plan d eau
+    Location place;
+    if (!rover.g2.drone_show_manager.get_global_takeoff_position(place)) {
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: slot unknown, holding here");
+        hold_start(rover.current_loc, 0.3f);
+        return;
+    }
+    const float d = rover.current_loc.get_distance(place);
+    if (d > distance_max) {
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: slot %.0fm away, holding here", (double)d);
+        hold_start(rover.current_loc, 0.3f);
+        return;
+    }
+    gcs().send_text(MAV_SEVERITY_INFO, "Show: going to slot (%.1fm)", (double)d);
+    hold_start(place, 0.3f);
+}
+
+void ModeDroneShow::hold_run()
+{
+    if (!AP::arming().is_armed()) {
+        _hold_active = false;
+        return;
+    }
+    const float d = rover.current_loc.get_distance(_hold_target);
+    if (d > _trk_rstop.get()) {
+        const float vitesse = MIN(_trk_kpos.get() * d, _hold_vmax);
+        set_desired_heading_and_speed(rover.current_loc.get_bearing_to(_hold_target), vitesse);
+    } else {
+        set_desired_turn_rate_and_speed(0.0f, 0.0f);
+    }
 }
 
 void ModeDroneShow::landed_start()

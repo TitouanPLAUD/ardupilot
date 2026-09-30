@@ -50,6 +50,15 @@ private:
     bool _home_refreshed_before_arming = false;
     uint32_t _prevent_arming_until_msec = 0;
 
+    // ARBL : tenue de place (mise a l eau par l operateur, retour au ponton)
+    bool _hold_active = false;
+    bool _armed_by_operator = false;
+    float _hold_vmax = 0.3f;
+    Location _hold_target;
+    void hold_start(const Location& target, float vmax);
+    void hold_start_at_takeoff_position();
+    void hold_run();
+
     void _set_stage(DroneShowModeStage value);
 
     void initialization_start();
