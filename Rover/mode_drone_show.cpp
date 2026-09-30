@@ -156,6 +156,7 @@ void ModeDroneShow::wait_for_start_time_start()
     _motors_started = false;
     _hold_active = false;
     _armed_by_operator = false;
+    _warned_not_armed = false;
 }
 
 void ModeDroneShow::wait_for_start_time_run()
@@ -190,6 +191,11 @@ void ModeDroneShow::wait_for_start_time_run()
     }
 
     if (mgr.has_authorization_to_start_motors()) {
+        // ARBL : bateau non arme par l operateur a T-30 : alerte visible (il reste 22 s pour l armer)
+        if (time_until_takeoff_sec <= 30 && time_until_takeoff_sec > 8 && !AP::arming().is_armed() && !_warned_not_armed) {
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: not armed by operator (T-30)");
+            _warned_not_armed = true;
+        }
         // ARBL : recalage du home a T-10, une seule fois. Si le mode a ete
         // active avant que l EKF utilise le GPS, le recalage a l entree du mode
         // a echoue et la cloture d altitude bloquerait l armement (AMDEC 12).
@@ -205,6 +211,9 @@ void ModeDroneShow::wait_for_start_time_run()
             if (time_since_takeoff_sec < latest_attempt_after_takeoff_sec) {
                 if (try_to_start_motors_if_prepared_to_take_off()) {
                     _motors_started = true;
+                    if (!_armed_by_operator) {
+                        gcs().send_text(MAV_SEVERITY_WARNING, "Show: armed automatically at T-8 (fallback)");
+                    }
                 }
             } else if (AP::arming().is_armed()) {
                 // ARBL (risque 26) : retour en mode show apres la fenetre de depart,
@@ -417,7 +426,7 @@ void ModeDroneShow::landing_run()
     // le desarmement est laisse a l operateur au moment de recuperer le bateau.
     _hold_active = false;
     if (AP::arming().is_armed()) {
-        gcs().send_text(MAV_SEVERITY_INFO, "Show: end, holding position");
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: end, holding position");
         hold_start(rover.current_loc, 0.3f);
     }
     landed_start();
@@ -430,6 +439,7 @@ void ModeDroneShow::hold_start(const Location& target, float vmax)
     _hold_target = target;
     _hold_vmax = vmax;
     _hold_active = true;
+    _hold_announced = false;
 }
 
 void ModeDroneShow::hold_start_at_takeoff_position()
@@ -447,7 +457,7 @@ void ModeDroneShow::hold_start_at_takeoff_position()
         hold_start(rover.current_loc, 0.3f);
         return;
     }
-    gcs().send_text(MAV_SEVERITY_INFO, "Show: going to slot (%.1fm)", (double)d);
+    gcs().send_text(MAV_SEVERITY_WARNING, "Show: going to slot (%.1fm)", (double)d);
     hold_start(place, 0.3f);
 }
 
@@ -463,6 +473,10 @@ void ModeDroneShow::hold_run()
         set_desired_heading_and_speed(rover.current_loc.get_bearing_to(_hold_target), vitesse);
     } else {
         set_desired_turn_rate_and_speed(0.0f, 0.0f);
+        if (!_hold_announced) {
+            _hold_announced = true;
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: at slot");
+        }
     }
 }
 
