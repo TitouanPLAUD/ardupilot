@@ -53,6 +53,8 @@ private:
     // ARBL : tenue de place (mise a l eau par l operateur, retour au ponton)
     bool _hold_active = false;
     bool _armed_by_operator = false;
+    bool _home_ok = false;              // ARBL : home recale a la position reelle (AMDEC 12)
+    uint32_t _last_home_attempt_ms = 0;
     float _hold_vmax = 0.3f;
     Location _hold_target;
     void hold_start(const Location& target, float vmax);

@@ -128,6 +128,7 @@ void ModeDroneShow::_set_stage(DroneShowModeStage value)
 void ModeDroneShow::initialization_start()
 {
     _set_stage(DroneShowModeStage::DroneShow_Init);
+    _home_ok = false;
 
     // ARBL : le rover fixe son home au demarrage, avant que l altitude soit
     // connue (home a ~0 m AMSL). La cloture d altitude reimposee par le serveur
@@ -163,6 +164,17 @@ void ModeDroneShow::wait_for_start_time_run()
     float time_until_takeoff_sec = mgr.get_time_until_takeoff_sec();
     float time_since_takeoff_sec = -time_until_takeoff_sec;
     const float latest_attempt_after_takeoff_sec = 5.0f;
+
+    // ARBL (AMDEC 12) : au demarrage direct en mode show, l entree dans le mode precede le GPS
+    // et le recalage du home echoue (home a ~0 m, cloture d altitude en infraction, armement refuse).
+    // Tant que le bateau est desarme, on retente une fois par seconde jusqu a reussite.
+    if (!_home_ok && !AP::arming().is_armed() && AP_HAL::millis() - _last_home_attempt_ms > 1000) {
+        _last_home_attempt_ms = AP_HAL::millis();
+        if (rover.set_home_to_current_location(false)) {
+            _home_ok = true;
+            gcs().send_text(MAV_SEVERITY_INFO, "Show: home set");
+        }
+    }
 
     // ARBL : bateau mis a l eau et arme par l operateur avant le depart :
     // il rejoint sa place (premier point de sa trajectoire) et s y tient jusqu a T0.
