@@ -193,6 +193,24 @@ void ModeDroneShow::wait_for_start_time_run()
         }
     }
 
+    // ARBL (risque 44) : tant que le bateau est desarme, si un polygone de
+    // cloture est charge, on ne garde que le polygone (FENCE_TYPE = 4).
+    // Le cercle envoye par Live est centre sur le home (place au ponton) alors
+    // que son rayon est calcule depuis le point de depart sur l etang : il
+    // bloquait les bateaux en plein show. Supprime aussi la limite d altitude
+    // (risque 37). Refait apres chaque televersement (Live reecrit le cercle).
+    static uint32_t last_fence_check_ms = 0;
+    if (!AP::arming().is_armed() && AP_HAL::millis() - last_fence_check_ms > 1000) {
+        last_fence_check_ms = AP_HAL::millis();
+        float fence_type = 0, fence_total = 0;
+        if (AP_Param::get("FENCE_TYPE", fence_type) && AP_Param::get("FENCE_TOTAL", fence_total) &&
+            fence_total > 0 && (int)fence_type != 4) {
+            if (AP_Param::set_and_save_by_name("FENCE_TYPE", 4.0f)) {
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: fence polygon only (circle and alt off)");
+            }
+        }
+    }
+
     // ARBL : bateau mis a l eau et arme par l operateur avant le depart :
     // il rejoint sa place (premier point de sa trajectoire) et s y tient jusqu a T0.
     if (AP::arming().is_armed() && !_motors_started && !_hold_active) {
