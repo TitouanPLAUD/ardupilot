@@ -466,14 +466,18 @@ void ModeDroneShow::landing_run()
     landed_start();
 }
 
-// ARBL : tenue de place active. Meme loi que le suivi de show : cap vers la cible,
-// vitesse = SHTRK_KPOS x distance plafonnee a vmax, arret sous SHTRK_RSTOP.
+// ARBL (fonction 1) : tenue de place / transit via set_desired_location(), comme un
+// GUIDED classique (wp_nav + AP_OADijkstra si OA_TYPE != 0) au lieu d un cap+vitesse
+// direct qui ignorait les zones interdites. ModeGuided::update(), appele apres le
+// switch dans update(), pilote la navigation a chaque boucle.
 void ModeDroneShow::hold_start(const Location& target, float vmax)
 {
-    _hold_target = target;
-    _hold_vmax = vmax;
     _hold_active = true;
     _hold_announced = false;
+    if (!set_desired_location(target)) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
+    }
+    set_desired_speed(vmax);
 }
 
 void ModeDroneShow::hold_start_at_takeoff_position()
@@ -501,16 +505,11 @@ void ModeDroneShow::hold_run()
         _hold_active = false;
         return;
     }
-    const float d = rover.current_loc.get_distance(_hold_target);
-    if (d > _trk_rstop.get()) {
-        const float vitesse = MIN(_trk_kpos.get() * d, _hold_vmax);
-        set_desired_heading_and_speed(rover.current_loc.get_bearing_to(_hold_target), vitesse);
-    } else {
-        set_desired_turn_rate_and_speed(0.0f, 0.0f);
-        if (!_hold_announced) {
-            _hold_announced = true;
-            gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
-        }
+    // navigation faite par ModeGuided::update() (sous-mode WP, evitement inclus) ;
+    // on se contente de detecter l arrivee pour l annoncer une fois.
+    if (reached_destination() && !_hold_announced) {
+        _hold_announced = true;
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
     }
 }
 

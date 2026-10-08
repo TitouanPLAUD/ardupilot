@@ -59,8 +59,6 @@ private:
     uint32_t _last_home_attempt_ms = 0;
     bool _warned_not_armed = false;     // ARBL : alerte T-30 deja envoyee
     bool _hold_announced = false;       // ARBL : "at slot" deja annonce
-    float _hold_vmax = 0.3f;
-    Location _hold_target;
     void hold_start(const Location& target, float vmax);
     void hold_start_at_takeoff_position();
     void hold_run();
