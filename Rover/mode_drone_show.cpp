@@ -472,8 +472,10 @@ void ModeDroneShow::landing_run()
 // switch dans update(), pilote la navigation a chaque boucle.
 void ModeDroneShow::hold_start(const Location& target, float vmax)
 {
+    _hold_target = target;
     _hold_active = true;
     _hold_announced = false;
+    _hold_last_check_ms = AP_HAL::millis();
     if (!set_desired_location(target)) {
         gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
     }
@@ -505,12 +507,40 @@ void ModeDroneShow::hold_run()
         _hold_active = false;
         return;
     }
-    // navigation faite par ModeGuided::update() (sous-mode WP, evitement inclus) ;
-    // on se contente de detecter l arrivee pour l annoncer une fois.
-    if (reached_destination() && !_hold_announced) {
+
+    if (!reached_destination()) {
+        // navigation faite par ModeGuided::update() (sous-mode WP, evitement inclus)
+        return;
+    }
+
+    if (!_hold_announced) {
         _hold_announced = true;
+        _hold_heading_cd = AP::ahrs().yaw_sensor;
         gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
     }
+
+    // ARBL : une fois "arrive", wp_nav ne redetecte plus jamais une derive (verrou
+    // interne _reached_destination, ne se reinitialise qu avec une nouvelle cible).
+    // Sur une attente longue (plusieurs minutes entre deux scenes), on revalide la
+    // position toutes les 2 s : si le bateau a derive, on relance la navigation
+    // (evitement inclus) au lieu de rester immobile sans correction.
+    if (AP_HAL::millis() - _hold_last_check_ms > 2000) {
+        _hold_last_check_ms = AP_HAL::millis();
+        if (rover.current_loc.get_distance(_hold_target) > _trk_rstop.get()) {
+            _hold_announced = false;
+            if (!set_desired_location(_hold_target)) {
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
+            }
+            set_desired_speed(0.3f);
+            return;
+        }
+    }
+
+    // ARBL : tant qu on ne derive pas, cap verrouille (vitesse nulle) plutot que
+    // de laisser le bateau tourner librement au vent/courant pendant l attente
+    // (le cordon LED peut s enrouler autour du mat sur les longues phases d attente
+    // du spectacle, ex. scene 2 : 13 min entre deux passages LED).
+    set_desired_heading_and_speed(_hold_heading_cd, 0.0f);
 }
 
 void ModeDroneShow::landed_start()
