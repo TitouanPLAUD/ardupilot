@@ -78,6 +78,13 @@ bool ModeDroneShow::_enter()
     if (ModeGuided::_enter() == false) {
         return false;
     }
+    // ARBL : symetrique de notify_drone_show_mode_exited() dans _exit(). Sans ca,
+    // le dispositif pyro (et le RGB LED) n etait (re)cree qu au demarrage du
+    // firmware : changer SHOW_PYRO_TYPE exigeait un redemarrage complet plutot
+    // qu une simple sortie/entree du mode show (trouve le 08/10, fonction 4).
+    if (!rover.g2.drone_show_manager.notify_drone_show_mode_initialized()) {
+        return false;
+    }
     initialization_start();
     return true;
 }
