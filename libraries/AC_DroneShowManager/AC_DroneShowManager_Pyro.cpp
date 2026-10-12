@@ -16,34 +16,34 @@ bool AC_DroneShowManager::_is_pyro_safe_to_fire() const
     // - The drone is not in EKF or battery failsafe
     // - We are not drifting from the expected position during the show
     // - The altitude is higher than the minimum altitude for firing pyrotechnics
-    if (
-        get_stage_in_drone_show_mode() != DroneShow_Performing ||
-        !AP_Notify::flags.armed ||
-        !AP_Notify::flags.flying ||
-        !AP_Notify::flags.have_pos_abs ||
-        AP_Notify::flags.gps_glitching ||
-        AP_Notify::flags.ekf_bad ||
-        AP_Notify::flags.failsafe_battery ||
-        AP::fence()->get_breaches() != 0 ||
-        !_is_at_expected_position()
-    ) {
-        return false;
-    }
+    // ARBL (diagnostic temporaire, fonction 4) : identifier laquelle des conditions bloque
+    if (get_stage_in_drone_show_mode() != DroneShow_Performing) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: not performing"); return false; }
+    if (!AP_Notify::flags.armed) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: not armed"); return false; }
+    if (!AP_Notify::flags.flying) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: not flying"); return false; }
+    if (!AP_Notify::flags.have_pos_abs) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: no abs pos"); return false; }
+    if (AP_Notify::flags.gps_glitching) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: gps glitch"); return false; }
+    if (AP_Notify::flags.ekf_bad) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: ekf bad"); return false; }
+    if (AP_Notify::flags.failsafe_battery) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: batt fs"); return false; }
+    if (AP::fence()->get_breaches() != 0) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: fence breach"); return false; }
+    if (!_is_at_expected_position()) { gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: not at expected pos"); return false; }
 
     Location current_loc;
     float alt_dist;
 
     if (!get_current_location(current_loc)) {
         // No position known, it is not safe to fire
+        gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: no current loc");
         return false;
     }
 
     if (!current_loc.get_alt_m(Location::AltFrame::ABOVE_HOME, alt_dist)) {
         // Altitude frame is not usable; this should not happen
+        gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: bad alt frame");
         return false;
     }
 
     if (alt_dist < _params.pyro_min_altitude_m) {
+        gcs().send_text(MAV_SEVERITY_INFO, "Pyro unsafe: alt %.1f < %.1f", (double)alt_dist, (double)_params.pyro_min_altitude_m);
         // Altitude is too low
         return false;
     }
