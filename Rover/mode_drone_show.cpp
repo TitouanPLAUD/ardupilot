@@ -11,7 +11,7 @@ bool AC_DroneShowManager_Rover::get_current_location(Location& loc) const
 
 bool AC_DroneShowManager_Rover::get_current_relative_position_NED_origin(Vector3f& vec) const
 {
-    return AP::ahrs().get_relative_position_NED_origin(vec);
+    return AP::ahrs().get_relative_position_NED_origin_float(vec);
 }
 
 void AC_DroneShowManager_Rover::_request_switch_to_show_mode()
@@ -300,6 +300,10 @@ void ModeDroneShow::takeoff_start()
         return;
     }
 
+    // 4.7 : Skybrush a deplace ici la correction de position d'arrivee
+    // (auparavant faite dans notify_takeoff_attempt)
+    mgr.notify_takeoff_started();
+
     _set_stage(DroneShowModeStage::DroneShow_Takeoff);
 
     if (mgr.is_motor_output_disabled()) {
@@ -339,7 +343,7 @@ bool ModeDroneShow::send_guided_mode_command_during_performance(bool& reached_en
     reached_end = false;
 
     // 3e argument (verrou altitude) volontairement omis : risque AMDEC 3
-    if (!show_manager->get_current_guided_mode_command_to_send(command, AP::ahrs().yaw_sensor)) {
+    if (!show_manager->get_current_guided_mode_command_to_send(command, AP::ahrs().get_yaw_rad())) {
         // Pas de consigne disponible : on immobilise le bateau
         set_desired_turn_rate_and_speed(0, 0);
         return false;
