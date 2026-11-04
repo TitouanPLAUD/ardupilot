@@ -193,7 +193,7 @@ public:
     // false when failed to update the command.
     bool get_current_guided_mode_command_to_send(
         GuidedModeCommand& command,
-        int32_t default_yaw_cd,
+        float default_yaw_rad,
         bool altitude_locked_above_takeoff_altitude = false
     ) WARN_IF_UNUSED;
 
@@ -288,7 +288,7 @@ public:
 
     // Returns the takeoff acceleration in meters per second squared
     float get_takeoff_acceleration_m_ss() const {
-        float result = _wp_nav ? _wp_nav->get_accel_z() / 100.0f : 0;
+        float result = _wp_nav ? _wp_nav->get_accel_D_mss() : 0;
         if (result <= 0) {
             /* safety check */
             result = DEFAULT_TAKEOFF_ACCELERATION_METERS_PER_SEC_SEC;
@@ -298,6 +298,9 @@ public:
 
     // Returns the altitude to take off to above the current position of the drone, in centimeters
     int32_t get_takeoff_altitude_cm() const { return _params.takeoff_altitude_m * 100.0f; }
+
+    // Returns the altitude to take off to above the current position of the drone, in millimeters
+    int32_t get_takeoff_altitude_mm() const { return _params.takeoff_altitude_m * 1000.0f; }
 
     // Returns the takeoff speed in meters per second
     float get_takeoff_speed_m_sec() const;
@@ -456,6 +459,11 @@ public:
     // Notifies the drone show manager that the takeoff is about to take place.
     // The drone show manager may decide to cancel the takeoff by returning false.
     bool notify_takeoff_attempt() WARN_IF_UNUSED;
+
+    // Notifies the drone show manager that a takeoff has started.
+    // The drone show manager may act on it but is not allowed to cancel the takeoff at
+    // this point.
+    void notify_takeoff_started();
 
     // Handler for the MAVLink CMD_USER1 message that allows the user to reload _or_ clear the show
     bool reload_or_clear_show(bool do_clear) WARN_IF_UNUSED;

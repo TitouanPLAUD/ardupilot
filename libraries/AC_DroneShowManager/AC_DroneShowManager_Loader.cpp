@@ -9,7 +9,6 @@
 
 #include "AC_DroneShowManager.h"
 #include "DroneShow_Constants.h"
-#include "skybrush/rth_plan.h"
 
 extern const AP_HAL::HAL &hal;
 
@@ -211,16 +210,25 @@ bool AC_DroneShowManager::_load_show_file_from_storage()
     {
         // Adjust the timestamps of pyro events if needed. Also set the duration of
         // each scene to the duration of its trajectory to ensure that we consider the
-        // show as finished when the trajectory ends.
+        // show as finished when the trajectory ends. The last (currently the only)
+        // scene is also marked as dynamic so we know that we are free to adjust its
+        // duration later if the trajectory changes (e.g., after takeoff, when the
+        // trajectory is circular and we need to compensate for the actual takeoff
+        // position).
         size_t i, num_scenes = sb_screenplay_size(&_screenplay);
         for (i = 0; i < num_scenes; i++)
         {
             sb_screenplay_scene_t* scene = sb_screenplay_get_scene_ptr(&_screenplay, i);
             sb_event_list_t* event_list = scene ? sb_screenplay_scene_get_events(scene) : nullptr;
             sb_trajectory_t* trajectory = scene ? sb_screenplay_scene_get_trajectory(scene) : nullptr;
-            
+            bool is_last = (i == num_scenes - 1);
+
             if (trajectory) {
-                sb_screenplay_scene_set_duration_msec(scene, _trajectory_stats.duration_msec);
+                sb_screenplay_scene_set_duration_msec(scene,
+                    is_last
+                        ? static_cast<uint32_t>(_trajectory_stats.landing_time_sec * 1000.0f)
+                        : _trajectory_stats.duration_msec
+                );
             }
 
             if (event_list && _params.pyro_spec.time_compensation_msec != 0)
@@ -229,6 +237,10 @@ bool AC_DroneShowManager::_load_show_file_from_storage()
                     event_list, SB_EVENT_TYPE_PYRO,
                     -_params.pyro_spec.time_compensation_msec
                 );
+            }
+
+            if (is_last) {
+                sb_screenplay_scene_set_flag(scene, SB_SCREENPLAY_SCENE_FLAG_DYNAMIC_DURATION);
             }
         }
     }
@@ -290,7 +302,12 @@ bool AC_DroneShowManager::_recalculate_trajectory_properties()
     _trajectory_stats.takeoff_time_sec = _trajectory_stats.landing_time_sec = -1;
     _trajectory_is_circular = false;
 
-    stats_calculator.min_ascent = get_takeoff_altitude_cm() * 10.0f; /* [mm] */
+    // Note that we don't use get_landing_altitude_mm() here. If we need to adjust for
+    // placement errors at the end of the trajectory, we need a real difference between
+    // the takeoff and landing altitudes such that we start the placement correction
+    // at the takeoff altitude (say, 2.5m) and end the correction at the landing
+    // altitude (say, 1m).
+    stats_calculator.min_ascent = get_takeoff_altitude_mm();
     stats_calculator.preferred_descent = stats_calculator.min_ascent;
     stats_calculator.takeoff_speed = get_takeoff_speed_m_sec() * 1000.0f; /* [mm/s] */
     stats_calculator.acceleration = get_takeoff_acceleration_m_ss() * 1000.0f; /* [mm/s/s] */

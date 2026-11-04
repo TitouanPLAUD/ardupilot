@@ -36,18 +36,18 @@ AC_DroneShowManager::AC_DroneShowManager() :
 #endif
     _init_ok(false),
     _show_data(0),
-    _stage_in_drone_show_mode(DroneShow_Off),
+    _projected_wall_clock_time_at_takeoff_sec(NAN),
     _start_time_requested_by(StartTimeSource::NONE),
     _start_time_on_internal_clock_usec(0),
     _start_time_unix_usec(0),
+    _stage_in_drone_show_mode(DroneShow_Off),
     _trajectory_is_circular(false),
     _controller_update_delta_msec(1000 / DEFAULT_UPDATE_RATE_HZ),
     _pyro_device(0),
     _rgb_led(0),
+    _last_time_axis_config_seq_no(0xFFFF),    // 0xFFFF is never a valid sequence number
     _rc_switches_blocked_until(0),
-    _boot_count(0),
-    _projected_wall_clock_time_at_takeoff_sec(NAN),
-    _last_time_axis_config_seq_no(0xFFFF)    // 0xFFFF is never a valid sequence number
+    _boot_count(0)
 {
     bool ok = true;
 
@@ -180,7 +180,7 @@ AC_BubbleFence::FenceAction AC_DroneShowManager::get_bubble_fence_action()
 
 bool AC_DroneShowManager::get_current_guided_mode_command_to_send(
     GuidedModeCommand& command,
-    int32_t default_yaw_cd,
+    float default_yaw_rad,
     bool altitude_locked_above_takeoff_altitude
 ) {
     Location loc;
@@ -192,11 +192,11 @@ bool AC_DroneShowManager::get_current_guided_mode_command_to_send(
     // static uint8_t counter = 0;
 
     float elapsed = get_elapsed_time_since_start_sec();
-    float yaw_cd = default_yaw_cd;
+    float yaw_cd = degrees(default_yaw_rad) * 100.0f;
     float yaw_rate_cd_s = 0;
     
     command.clear();
-    command.yaw_cd = default_yaw_cd;
+    command.yaw_cd = yaw_cd;
 
     if (!get_desired_global_position_at_seconds(elapsed, loc))
     {
@@ -662,7 +662,7 @@ bool AC_DroneShowManager::_is_close_to_position(
     }
 
     if (z_threshold > 0) {
-        if (!current_loc.get_alt_distance(target_loc, alt_dist)) {
+        if (!current_loc.get_height_above(target_loc, alt_dist)) {
             // Altitude frame is not usable; this should not happen
             return false;
         }
