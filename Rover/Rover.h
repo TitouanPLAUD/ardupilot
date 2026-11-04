@@ -105,6 +105,10 @@ public:
     friend class ModeSimple;
 #if MODE_DOCK_ENABLED
     friend class ModeDock;
+#if MODE_DRONE_SHOW_ENABLED
+    friend class ModeDroneShow;
+    friend class AC_DroneShowManager_Rover;
+#endif
 #endif
 
     friend class RC_Channel_Rover;
@@ -251,6 +255,9 @@ private:
     ModeSimple mode_simple;
 #if MODE_DOCK_ENABLED
     ModeDock mode_dock;
+#if MODE_DRONE_SHOW_ENABLED
+    ModeDroneShow mode_drone_show;
+#endif
 #endif
 
     // cruise throttle and speed learning

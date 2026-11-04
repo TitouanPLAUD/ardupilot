@@ -67,8 +67,18 @@ void Rover::init_ardupilot()
     g2.motors.init(get_frame_type());        // init motors including setting servo out channels ranges
     AP::srv().enable_aux_servos();
 
+#if MODE_DRONE_SHOW_ENABLED
+    // creation du repertoire de show sur le systeme de fichiers
+    g2.drone_show_manager.early_init();
+#endif
+
     // init wheel encoders
     g2.wheel_encoder.init();
+
+#if MODE_DRONE_SHOW_ENABLED
+    // initialise drone show subsystem (nullptr : pas de AC_WPNav sur un rover)
+    g2.drone_show_manager.init(nullptr);
+#endif
 
 #if HAL_TORQEEDO_ENABLED
     // init torqeedo motor driver
@@ -136,6 +146,13 @@ void Rover::init_ardupilot()
     if (initial_mode == nullptr) {
         initial_mode = &mode_initializing;
     }
+#if MODE_DRONE_SHOW_ENABLED
+    // ARBL : demarrage direct en mode show si SHOW_MODE_BOOT bit 1 (comme ArduCopter).
+    // Le recalage du home a T-10 couvre le demarrage avant le fix GPS (AMDEC 12).
+    if (g2.drone_show_manager.should_switch_to_show_mode_at_boot()) {
+        initial_mode = &mode_drone_show;
+    }
+#endif
     set_mode(*initial_mode, ModeReason::INITIALISED);
 
     // initialise rc channels
@@ -304,6 +321,15 @@ bool Rover::set_mode(const uint8_t new_mode, ModeReason reason)
 
 bool Rover::set_mode(Mode::Number new_mode, ModeReason reason)
 {
+#if MODE_DRONE_SHOW_ENABLED
+    // Skybrush Live (HOLD / HOLD ALL) envoie le mode copter POSHOLD = 16,
+    // qui vaut INITIALISING sur Rover et est TOUJOURS refuse (_enter() == false).
+    // On le traduit en HOLD pour les seules demandes d'une station sol (risque 25).
+    if (new_mode == Mode::Number::INITIALISING && reason == ModeReason::GCS_COMMAND) {
+        gcs().send_text(MAV_SEVERITY_INFO, "Show: mode 16 (POSHOLD) -> HOLD");
+        new_mode = Mode::Number::HOLD;
+    }
+#endif
     Mode *mode = rover.mode_from_mode_num(new_mode);
     if (mode == nullptr) {
         notify_no_such_mode((uint8_t)new_mode);

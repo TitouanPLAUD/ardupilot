@@ -1,0 +1,596 @@
+#include "Rover.h"
+
+#if MODE_DRONE_SHOW_ENABLED
+
+// --- AC_DroneShowManager_Rover ---
+
+bool AC_DroneShowManager_Rover::get_current_location(Location& loc) const
+{
+    return AP::ahrs().get_location(loc);
+}
+
+bool AC_DroneShowManager_Rover::get_current_relative_position_NED_origin(Vector3f& vec) const
+{
+    return AP::ahrs().get_relative_position_NED_origin(vec);
+}
+
+void AC_DroneShowManager_Rover::_request_switch_to_show_mode()
+{
+    // comme ArduCopter : jamais de bascule en mode show si le bateau est arme (risque 40)
+    if (!AP::arming().is_armed()) {
+        rover.set_mode(Mode::Number::DRONE_SHOW, ModeReason::MISSION_CMD);
+    }
+}
+
+// --- ModeDroneShow ---
+
+const AP_Param::GroupInfo ModeDroneShow::var_info[] = {
+    // @Param: KPOS
+    // @DisplayName: Show tracking catch-up gain
+    // @Description: Rattrapage du retard le long de la trajectoire : vitesse = vitesse du show + KPOS x retard ; aussi gain d'approche sous RSTOP
+    // @Units: 1/s
+    // @Range: 0 2
+    // @User: Advanced
+    AP_GROUPINFO("KPOS", 1, ModeDroneShow, _trk_kpos, 0.5f),
+
+    // @Param: TLOOK
+    // @DisplayName: Show tracking look-ahead time
+    // @Description: Horizon de visee pour le cap : le bateau vise le point du show TLOOK secondes devant
+    // @Units: s
+    // @Range: 0.2 5
+    // @User: Advanced
+    AP_GROUPINFO("TLOOK", 2, ModeDroneShow, _trk_tlook, 1.0f),
+
+    // @Param: RSTOP
+    // @DisplayName: Show tracking stop radius
+    // @Description: Sous cette distance au point du show immobile, consigne de vitesse nulle
+    // @Units: m
+    // @Range: 0 2
+    // @User: Advanced
+    AP_GROUPINFO("RSTOP", 3, ModeDroneShow, _trk_rstop, 0.3f),
+
+    // @Param: TRDIST
+    // @DisplayName: Pre-show transit max distance
+    // @Description: Distance maximale du trajet autonome vers le point de depart du show apres armement par l operateur. Au-dela, le bateau tient sa position et alerte
+    // @Units: m
+    // @Range: 0 300
+    // @User: Advanced
+    AP_GROUPINFO("TRDIST", 4, ModeDroneShow, _trk_trdist, 150.0f),
+
+    // @Param: TRVEL
+    // @DisplayName: Pre-show transit speed
+    // @Description: Vitesse maximale du trajet autonome ponton -> point de depart du show
+    // @Units: m/s
+    // @Range: 0.1 1.5
+    // @User: Advanced
+    AP_GROUPINFO("TRVEL", 5, ModeDroneShow, _trk_trvel, 0.8f),
+
+    AP_GROUPEND
+};
+
+ModeDroneShow::ModeDroneShow() : ModeGuided()
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+bool ModeDroneShow::_enter()
+{
+    if (ModeGuided::_enter() == false) {
+        return false;
+    }
+    // ARBL : symetrique de notify_drone_show_mode_exited() dans _exit(). Sans ca,
+    // le dispositif pyro (et le RGB LED) n etait (re)cree qu au demarrage du
+    // firmware : changer SHOW_PYRO_TYPE exigeait un redemarrage complet plutot
+    // qu une simple sortie/entree du mode show (trouve le 08/10, fonction 4).
+    if (!rover.g2.drone_show_manager.notify_drone_show_mode_initialized()) {
+        return false;
+    }
+    initialization_start();
+    return true;
+}
+
+void ModeDroneShow::_exit()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Off);
+    rover.g2.drone_show_manager.notify_drone_show_mode_exited();
+}
+
+void ModeDroneShow::update()
+{
+    switch (_stage) {
+    case DroneShowModeStage::DroneShow_Init:
+        initialization_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_WaitForStartTime:
+        wait_for_start_time_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_Takeoff:
+        takeoff_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_Performing:
+        performing_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_Loiter:
+        loiter_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_Landing:
+        landing_run();
+        break;
+
+    case DroneShowModeStage::DroneShow_Landed:
+        // ARBL : fin de show, tenue de place au ponton
+        if (_hold_active) {
+            hold_run();
+        }
+        break;
+
+    case DroneShowModeStage::DroneShow_Error:
+        error_run();
+        break;
+
+    default:
+        break;
+    }
+
+    ModeGuided::update();
+}
+
+void ModeDroneShow::_set_stage(DroneShowModeStage value)
+{
+    _stage = value;
+    _last_stage_change_at = AP_HAL::millis();
+    rover.g2.drone_show_manager.notify_drone_show_mode_entered_stage(_stage);
+}
+
+// demarre la phase d initialisation
+void ModeDroneShow::initialization_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Init);
+    _home_ok = false;
+
+    // ARBL : le rover fixe son home au demarrage, avant que l altitude soit
+    // connue (home a ~0 m AMSL). La cloture d altitude reimposee par le serveur
+    // (FENCE_TYPE = 7) est alors en infraction et bloque l armement a T-8.
+    // On recale le home sur la position courante tant que le rover est desarme.
+    // Voir AMDEC risque 12.
+    if (!AP::arming().is_armed()) {
+        if (!rover.set_home_to_current_location(false)) {
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: home not updated");
+        }
+    }
+}
+
+void ModeDroneShow::initialization_run()
+{
+    // vehicule de surface : toujours "au sol", on attend l heure de depart
+    wait_for_start_time_start();
+}
+
+void ModeDroneShow::wait_for_start_time_start()
+{
+    _home_refreshed_before_arming = false;
+
+    _set_stage(DroneShowModeStage::DroneShow_WaitForStartTime);
+    _motors_started = false;
+    _hold_active = false;
+    _armed_by_operator = false;
+    _warned_not_armed = false;
+}
+
+void ModeDroneShow::wait_for_start_time_run()
+{
+    AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+    float time_until_takeoff_sec = mgr.get_time_until_takeoff_sec();
+    float time_since_takeoff_sec = -time_until_takeoff_sec;
+    const float latest_attempt_after_takeoff_sec = 5.0f;
+
+    // ARBL (AMDEC 12) : au demarrage direct en mode show, l entree dans le mode precede le GPS
+    // et le recalage du home echoue (home a ~0 m, cloture d altitude en infraction, armement refuse).
+    // Tant que le bateau est desarme, on retente une fois par seconde jusqu a reussite.
+    if (!_home_ok && !AP::arming().is_armed() && AP_HAL::millis() - _last_home_attempt_ms > 1000) {
+        _last_home_attempt_ms = AP_HAL::millis();
+        if (rover.set_home_to_current_location(false)) {
+            _home_ok = true;
+            gcs().send_text(MAV_SEVERITY_INFO, "Show: home set");
+        }
+    }
+
+    // ARBL (risque 44) : tant que le bateau est desarme, si un polygone de
+    // cloture est charge, on ne garde que le polygone (FENCE_TYPE = 4).
+    // Le cercle envoye par Live est centre sur le home (place au ponton) alors
+    // que son rayon est calcule depuis le point de depart sur l etang : il
+    // bloquait les bateaux en plein show. Supprime aussi la limite d altitude
+    // (risque 37). Refait apres chaque televersement (Live reecrit le cercle).
+    static uint32_t last_fence_check_ms = 0;
+    if (!AP::arming().is_armed() && AP_HAL::millis() - last_fence_check_ms > 1000) {
+        last_fence_check_ms = AP_HAL::millis();
+        float fence_type = 0, fence_total = 0;
+        if (AP_Param::get("FENCE_TYPE", fence_type) && AP_Param::get("FENCE_TOTAL", fence_total) &&
+            fence_total > 0 && (int)fence_type != 4) {
+            if (AP_Param::set_and_save_by_name("FENCE_TYPE", 4.0f)) {
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: fence polygon only (circle and alt off)");
+            }
+        }
+    }
+
+    // ARBL : bateau mis a l eau et arme par l operateur avant le depart :
+    // il rejoint sa place (premier point de sa trajectoire) et s y tient jusqu a T0.
+    if (AP::arming().is_armed() && !_motors_started && !_hold_active) {
+        _armed_by_operator = true;
+        hold_start_at_takeoff_position();
+    } else if (!AP::arming().is_armed()) {
+        _hold_active = false;
+        _armed_by_operator = false;
+    }
+    if (_hold_active) {
+        hold_run();
+    }
+
+    if (mgr.has_authorization_to_start_motors()) {
+        // ARBL : bateau non arme par l operateur a T-30 : alerte visible (il reste 22 s pour l armer)
+        if (time_until_takeoff_sec <= 30 && time_until_takeoff_sec > 8 && !AP::arming().is_armed() && !_warned_not_armed) {
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: not armed by operator (T-30)");
+            _warned_not_armed = true;
+        }
+        // ARBL : recalage du home a T-10, une seule fois. Si le mode a ete
+        // active avant que l EKF utilise le GPS, le recalage a l entree du mode
+        // a echoue et la cloture d altitude bloquerait l armement (AMDEC 12).
+        if (time_until_takeoff_sec <= 10 && !_home_refreshed_before_arming && !AP::arming().is_armed()) {
+            if (!rover.set_home_to_current_location(false)) {
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: home not updated at T-10");
+            }
+            _home_refreshed_before_arming = true;
+        }
+
+        if (time_until_takeoff_sec <= 8 && _motors_started == false) {
+            // tentative de demarrage a T-8, abandon a T+5
+            if (time_since_takeoff_sec < latest_attempt_after_takeoff_sec) {
+                if (try_to_start_motors_if_prepared_to_take_off()) {
+                    _motors_started = true;
+                    if (!_armed_by_operator) {
+                        gcs().send_text(MAV_SEVERITY_WARNING, "Show: armed automatically at T-8 (fallback)");
+                    }
+                }
+            } else if (AP::arming().is_armed()) {
+                // ARBL (risque 26) : retour en mode show apres la fenetre de depart,
+                // bateau deja arme donc sur l eau : on tient la position (Loiter)
+                // au lieu de passer en Error, qui desarme et laisse deriver.
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: late re-entry, holding position");
+                loiter_start();
+            } else {
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Failed to start motors, giving up");
+                error_start();
+            }
+        }
+
+        if (time_until_takeoff_sec <= 0 && _motors_started) {
+            takeoff_start();
+        }
+    } else {
+        // autorisation retiree : on arrete les moteurs si on les avait demarres
+        if (_motors_started) {
+            if (AP::arming().is_armed() && !_armed_by_operator) {   // ARBL : sur l eau, on garde la tenue de place
+                AP::arming().disarm(AP_Arming::Method::SCRIPTING);
+            }
+            _motors_started = false;
+        }
+    }
+}
+
+// vehicule de surface : pas de montee, on passe directement a l execution
+void ModeDroneShow::takeoff_start()
+{
+    AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+
+    if (rover.current_loc.initialised() == false) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Failed to start, no known location");
+        error_start();
+        return;
+    }
+
+    // le gestionnaire peut annuler si origine ou orientation manquent
+    if (mgr.notify_takeoff_attempt() == false) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Start cancelled by show manager");
+        error_start();
+        return;
+    }
+
+    _set_stage(DroneShowModeStage::DroneShow_Takeoff);
+
+    if (mgr.is_motor_output_disabled()) {
+        return;
+    }
+}
+
+// vehicule de surface : rien a attendre, on enchaine sur l execution
+void ModeDroneShow::takeoff_run()
+{
+    AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+
+    if (mgr.is_collective_rth_triggered()) {
+        landing_start();
+        return;
+    }
+
+    if (mgr.is_motor_output_disabled() == false && AP::arming().is_armed() == false) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Motors disarmed during takeoff");
+        error_start();
+        return;
+    }
+
+    performing_start();
+}
+
+void ModeDroneShow::performing_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Performing);
+}
+
+bool ModeDroneShow::send_guided_mode_command_during_performance(bool& reached_end)
+{
+    AC_DroneShowManager::GuidedModeCommand command;
+    AC_DroneShowManager* show_manager = &rover.g2.drone_show_manager;
+
+    reached_end = false;
+
+    // 3e argument (verrou altitude) volontairement omis : risque AMDEC 3
+    if (!show_manager->get_current_guided_mode_command_to_send(command, AP::ahrs().yaw_sensor)) {
+        // Pas de consigne disponible : on immobilise le bateau
+        set_desired_turn_rate_and_speed(0, 0);
+        return false;
+    }
+
+    if (command.reached_end) {
+        reached_end = true;
+        return true;
+    }
+
+    if (!show_manager->is_motor_output_disabled()) {
+        // SUIVI ARBL v2 : cap vers le show + vitesse du show corrigee du retard.
+        // Remplace la visee d'un point anticipe (retard ~1 s constant, AMDEC 29).
+        // Requiert SHOW_VEL_FF_GAIN = 1 : command.vel = vitesse reelle du show.
+        Vector3f reel_cm;
+        if (!rover.current_loc.get_vector_from_origin_NEU(reel_cm)) {
+            set_desired_turn_rate_and_speed(0, 0);
+            return false;
+        }
+        const Vector2f pos_m(command.pos.x * 0.01f, command.pos.y * 0.01f);
+        const Vector2f vel_ms(command.vel.x * 0.01f, command.vel.y * 0.01f);
+        const Vector2f reel_m(reel_cm.x * 0.01f, reel_cm.y * 0.01f);
+        const Vector2f err = pos_m - reel_m;   // du bateau vers le point du show (m)
+        const float v_show = vel_ms.length();
+        const float k_pos = _trk_kpos.get();   // 1/s, SHTRK_
+        const float t_look = _trk_tlook.get();   // s, SHTRK_
+        const float r_arret = _trk_rstop.get();   // m, SHTRK_
+        float vitesse;
+        Vector2f visee;
+        if (v_show > 0.05f) {
+            const float e_long = err * (vel_ms / v_show);   // > 0 : bateau en retard
+            vitesse = v_show + k_pos * e_long;
+            visee = err + vel_ms * t_look;
+        } else {
+            const float d = err.length();
+            vitesse = (d > r_arret) ? k_pos * d : 0.0f;
+            visee = err;
+        }
+        vitesse = constrain_float(vitesse, 0.0f, g2.wp_nav.get_default_speed());
+        if (vitesse > 0.0f && visee.length() > 0.05f) {
+            const float cap_cd = wrap_360_cd(degrees(atan2f(visee.y, visee.x)) * 100.0f);
+            set_desired_heading_and_speed(cap_cd, vitesse);
+        } else {
+            set_desired_turn_rate_and_speed(0, 0);
+        }
+
+
+    }
+
+    show_manager->notify_guided_mode_command_sent(command);
+    return true;
+}
+
+void ModeDroneShow::performing_run()
+{
+    static uint32_t last_guided_command_attempted_at = 0;
+    const uint32_t now = AP_HAL::millis();
+    AC_DroneShowManager* show_manager = &rover.g2.drone_show_manager;
+    bool should_exit_mode = false;
+    bool reached_end = false;
+
+    if (now - last_guided_command_attempted_at >= show_manager->get_controller_update_delta_msec()) {
+        if (!send_guided_mode_command_during_performance(reached_end)) {
+            gcs().send_text(MAV_SEVERITY_ERROR, "Failed to send guided mode command");
+            should_exit_mode = true;
+        }
+        last_guided_command_attempted_at = now;
+    }
+
+    // ModeGuided::update() est appele par update() apres le switch : ne pas le rappeler ici
+
+    if (!show_manager->is_motor_output_disabled() && !AP::arming().is_armed()) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Motors disarmed during show");
+        error_start();
+    } else if (should_exit_mode) {
+        // anomalie : on tient la position, arme
+        loiter_start();
+    } else if (reached_end) {
+        // fin normale du show : arret et desarmement
+        landing_start();
+    }
+}
+
+// vehicule de surface : arret sur place
+bool ModeDroneShow::allows_arming() const
+{
+    // ARBL : pas d armement en mode show sans show charge, plausible,
+    // avec origine et orientation reglees par le serveur
+    const AC_DroneShowManager_Rover& mgr = rover.g2.drone_show_manager;
+    return mgr.loaded_show_data_successfully() &&
+        mgr.is_trajectory_plausible() &&
+        mgr.has_explicit_show_origin_set_by_user() &&
+        mgr.has_explicit_show_orientation_set_by_user();
+}
+
+void ModeDroneShow::loiter_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Loiter);
+
+    // ARBL : repli sur anomalie. Le bateau reste arme et tient sa position
+    // (sous-mode Loiter du ModeGuided) au lieu de desarmer et de deriver.
+    if (!start_loiter()) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: loiter failed, stopping");
+        set_desired_turn_rate_and_speed(0, 0);
+    }
+}
+
+void ModeDroneShow::loiter_run()
+{
+    // ModeGuided::update(), appele apres le switch, execute le sous-mode Loiter
+    if (!AP::arming().is_armed()) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Motors disarmed during loiter");
+        error_start();
+    }
+}
+
+void ModeDroneShow::landing_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Landing);
+}
+
+void ModeDroneShow::landing_run()
+{
+    // ARBL : fin de show sur l eau. Le bateau reste arme et tient sa place (retour au ponton) ;
+    // le desarmement est laisse a l operateur au moment de recuperer le bateau.
+    _hold_active = false;
+    if (AP::arming().is_armed()) {
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: end, holding position");
+        hold_start(rover.current_loc, 0.3f);
+    }
+    landed_start();
+}
+
+// ARBL (fonction 1) : tenue de place / transit via set_desired_location(), comme un
+// GUIDED classique (wp_nav + AP_OADijkstra si OA_TYPE != 0) au lieu d un cap+vitesse
+// direct qui ignorait les zones interdites. ModeGuided::update(), appele apres le
+// switch dans update(), pilote la navigation a chaque boucle.
+void ModeDroneShow::hold_start(const Location& target, float vmax)
+{
+    _hold_target = target;
+    _hold_active = true;
+    _hold_announced = false;
+    _hold_last_check_ms = AP_HAL::millis();
+    if (!set_desired_location(target)) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
+    }
+    set_desired_speed(vmax);
+}
+
+void ModeDroneShow::hold_start_at_takeoff_position()
+{
+    const float distance_max = _trk_trdist.get();   // m : SHTRK_TRDIST, au-dela on ne bouge pas
+    Location place;
+    if (!rover.g2.drone_show_manager.get_global_takeoff_position(place)) {
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: start point unknown, holding here");
+        hold_start(rover.current_loc, 0.3f);
+        return;
+    }
+    const float d = rover.current_loc.get_distance(place);
+    if (d > distance_max) {
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: start point %.0fm away (> TRDIST), holding here", (double)d);
+        hold_start(rover.current_loc, 0.3f);
+        return;
+    }
+    gcs().send_text(MAV_SEVERITY_WARNING, "Show: going to start point (%.0fm)", (double)d);
+    hold_start(place, _trk_trvel.get());
+}
+
+void ModeDroneShow::hold_run()
+{
+    if (!AP::arming().is_armed()) {
+        _hold_active = false;
+        return;
+    }
+
+    if (!reached_destination()) {
+        // navigation faite par ModeGuided::update() (sous-mode WP, evitement inclus)
+        return;
+    }
+
+    if (!_hold_announced) {
+        _hold_announced = true;
+        _hold_heading_cd = AP::ahrs().yaw_sensor;
+        gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
+    }
+
+    // ARBL : une fois "arrive", wp_nav ne redetecte plus jamais une derive (verrou
+    // interne _reached_destination, ne se reinitialise qu avec une nouvelle cible).
+    // Sur une attente longue (plusieurs minutes entre deux scenes), on revalide la
+    // position toutes les 2 s : si le bateau a derive, on relance la navigation
+    // (evitement inclus) au lieu de rester immobile sans correction.
+    if (AP_HAL::millis() - _hold_last_check_ms > 2000) {
+        _hold_last_check_ms = AP_HAL::millis();
+        if (rover.current_loc.get_distance(_hold_target) > _trk_rstop.get()) {
+            _hold_announced = false;
+            if (!set_desired_location(_hold_target)) {
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
+            }
+            set_desired_speed(0.3f);
+            return;
+        }
+    }
+
+    // ARBL : tant qu on ne derive pas, cap verrouille (vitesse nulle) plutot que
+    // de laisser le bateau tourner librement au vent/courant pendant l attente
+    // (le cordon LED peut s enrouler autour du mat sur les longues phases d attente
+    // du spectacle, ex. scene 2 : 13 min entre deux passages LED).
+    set_desired_heading_and_speed(_hold_heading_cd, 0.0f);
+}
+
+void ModeDroneShow::landed_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Landed);
+    _motors_started = false;
+}
+
+void ModeDroneShow::error_start()
+{
+    _set_stage(DroneShowModeStage::DroneShow_Error);
+}
+
+void ModeDroneShow::error_run()
+{
+    // rester desarme meme si quelqu un tente un armement distant
+    if (AP::arming().is_armed()) {
+        AP::arming().disarm(AP_Arming::Method::SCRIPTING);
+    }
+}
+
+bool ModeDroneShow::try_to_start_motors_if_prepared_to_take_off()
+{
+    return rover.g2.drone_show_manager.is_prepared_to_take_off() && start_motors_if_not_running();
+}
+
+bool ModeDroneShow::start_motors_if_not_running()
+{
+    bool success = false;
+
+    if (rover.g2.drone_show_manager.is_motor_output_disabled()) {
+        success = true;
+    } else if (AP::arming().is_armed()) {
+        success = true;
+    } else if (_prevent_arming_until_msec > AP_HAL::millis()) {
+        // armement bloque suite a un echec recent
+    } else if (AP::arming().arm(AP_Arming::Method::SCRIPTING, true)) {
+        success = true;
+    } else {
+        _prevent_arming_until_msec = AP_HAL::millis() + 1000;
+    }
+
+    return success;
+}
+
+#endif  // MODE_DRONE_SHOW_ENABLED
