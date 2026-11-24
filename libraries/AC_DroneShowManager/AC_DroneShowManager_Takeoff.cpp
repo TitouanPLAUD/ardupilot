@@ -23,6 +23,68 @@ bool AC_DroneShowManager::get_global_takeoff_position(Location& loc) const
     return true;
 }
 
+// ARBL : distance parcourue sur la trajectoire au-dela de laquelle on mesure la
+// direction de depart (plus court : bruit des courbes ; plus long : on capterait
+// deja le premier virage)
+#define ARBL_START_HEADING_DIST_MM 1500.0f
+#define ARBL_START_HEADING_STEP_SEC 0.1f
+
+void AC_DroneShowManager::_compute_start_direction(sb_trajectory_t* trajectory)
+{
+    sb_trajectory_player_t player;
+    sb_vector3_with_yaw_t pos;
+
+    _start_dir_valid = false;
+
+    if (trajectory == nullptr || sb_trajectory_player_init(&player, trajectory) != SB_SUCCESS)
+    {
+        return;
+    }
+
+    const float x0 = _takeoff_position_mm.x;
+    const float y0 = _takeoff_position_mm.y;
+    const float t_end = _trajectory_stats.duration_sec;
+
+    // on parcourt la trajectoire depuis son debut jusqu au premier point situe a
+    // plus de ARBL_START_HEADING_DIST_MM du point de depart (dans le plan XY)
+    for (float t = 0.0f; t <= t_end; t += ARBL_START_HEADING_STEP_SEC)
+    {
+        if (sb_trajectory_player_get_position_at(&player, t, &pos) != SB_SUCCESS)
+        {
+            break;
+        }
+        const float dx = pos.x - x0;
+        const float dy = pos.y - y0;
+        const float d = sqrtf(dx * dx + dy * dy);
+        if (d >= ARBL_START_HEADING_DIST_MM)
+        {
+            _start_dir_show.x = dx / d;
+            _start_dir_show.y = dy / d;
+            _start_dir_valid = true;
+            break;
+        }
+    }
+
+    sb_trajectory_player_destroy(&player);
+}
+
+bool AC_DroneShowManager::get_start_heading_cd(int32_t& heading_cd) const
+{
+    if (!_start_dir_valid || !_tentative_show_coordinate_system.is_valid())
+    {
+        return false;
+    }
+
+    // meme rotation que get_desired_velocity_neu_in_cms_per_seconds_at_seconds() :
+    // axe X du show tourne vers le nord, axe Y retourne pour pointer vers l est
+    const float o = _tentative_show_coordinate_system.orientation_rad;
+    const float north = cosf(o) * _start_dir_show.x + sinf(o) * _start_dir_show.y;
+    const float east = sinf(o) * _start_dir_show.x - cosf(o) * _start_dir_show.y;
+
+    heading_cd = static_cast<int32_t>(wrap_360_cd(degrees(atan2f(east, north)) * 100.0f));
+    return true;
+}
+
 float AC_DroneShowManager::get_motor_spool_up_time_sec() const {
     float value = 0.0f;
 

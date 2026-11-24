@@ -238,6 +238,13 @@ public:
     // Returns true if successful or false if the show coordinate system was not set up
     // by the user yet.
     bool get_global_takeoff_position(Location& loc) const;
+
+    // ARBL : cap de depart du show, en centidegres par rapport au nord : direction
+    // des premiers metres de la trajectoire chargee (ARBL_START_HEADING_DIST_MM),
+    // dans le repere reel (origine et orientation reglees par l utilisateur).
+    // Faux si aucun show n est charge, si la trajectoire ne s eloigne jamais assez
+    // de son point de depart, ou si l origine/orientation ne sont pas encore reglees.
+    bool get_start_heading_cd(int32_t& heading_cd) const;
     
     // Returns the last color that was emitted to the RGB light
     void get_last_rgb_led_color(sb_rgb_color_t& color) const { color = _last_rgb_led_color; }
@@ -776,6 +783,11 @@ private:
     // Zero if no show data is loaded. Units are in millimeters.
     Vector3f _takeoff_position_mm;
 
+    // ARBL : direction de depart de la trajectoire dans le repere du show
+    // (vecteur unitaire XY), calculee au chargement du show
+    Vector2f _start_dir_show;
+    bool _start_dir_valid = false;
+
     // Structure storing the details of a light signal requested by the user,
     // including its start time, duration, color, priority etc.
     struct {
@@ -1021,6 +1033,9 @@ private:
     // Recalculates the values of some internal variables that are derived from
     // the current trajectory when it is loaded.
     bool _recalculate_trajectory_properties() WARN_IF_UNUSED;
+
+    // ARBL : calcule _start_dir_show a partir de la trajectoire chargee
+    void _compute_start_direction(sb_trajectory_t* trajectory);
 
     // Requests the vehicle to switch to drone show mode.
     virtual void _request_switch_to_show_mode() {};

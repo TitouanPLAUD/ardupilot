@@ -381,6 +381,13 @@ bool AC_DroneShowManager::_recalculate_trajectory_properties()
         _trajectory_stats.landing_time_sec = _trajectory_stats.takeoff_time_sec = -1;
     }
     
+    // ARBL : cap de depart du show, calcule une fois au chargement
+    _start_dir_valid = false;
+    if (success)
+    {
+        _compute_start_direction(trajectory);
+    }
+
     // Invalidate the projected takeoff time because it depends on the trajectory
     // stats. It will be realculated later if needed.
     _invalidate_projected_wall_clock_time_at_takeoff();

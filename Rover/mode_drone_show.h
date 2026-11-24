@@ -46,6 +46,8 @@ private:
     AP_Float _trk_rstop;    // SHTRK_RSTOP
     AP_Float _trk_trdist;   // SHTRK_TRDIST
     AP_Float _trk_trvel;    // SHTRK_TRVEL
+    AP_Float _trk_hdgtol;   // SHTRK_HDGTOL : tolerance de cap pendant l attente au depart
+    AP_Float _trk_pvstr;    // SHTRK_PVSTR : puissance max du pivot sur place (%)
     DroneShowModeStage _stage = DroneShowModeStage::DroneShow_Off;
     uint32_t _last_stage_change_at = 0;
     bool _motors_started = false;
@@ -61,6 +63,10 @@ private:
     bool _hold_announced = false;       // ARBL : "at slot" deja annonce
     Location _hold_target;              // ARBL : cible, pour revalider la derive (wp_nav "arrive" ne se redesactive jamais)
     int32_t _hold_heading_cd = 0;       // ARBL : cap verrouille a l arrivee (anti-enroulement cordon LED)
+    bool _hold_show_heading = false;    // ARBL : attente au point de depart : cap = cap de depart du show
+    bool _hdg_correcting = false;       // ARBL : correction de cap en cours (hysteresis sur SHTRK_HDGTOL)
+    bool _pivot_active = false;         // ARBL : pivot sur place en cours (sorties moteurs directes)
+    void pivot_output();
     uint32_t _hold_last_check_ms = 0;
     void hold_start(const Location& target, float vmax);
     void hold_start_at_takeoff_position();

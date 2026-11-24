@@ -65,6 +65,22 @@ const AP_Param::GroupInfo ModeDroneShow::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("TRVEL", 5, ModeDroneShow, _trk_trvel, 0.8f),
 
+    // @Param: HDGTOL
+    // @DisplayName: Start heading tolerance
+    // @Description: Pendant l attente au point de depart, le bateau s oriente dans le cap de depart du show charge. Il corrige son cap quand l ecart depasse cette valeur et s arrete de tourner sous le tiers de cette valeur
+    // @Units: deg
+    // @Range: 2 45
+    // @User: Advanced
+    AP_GROUPINFO("HDGTOL", 6, ModeDroneShow, _trk_hdgtol, 10.0f),
+
+    // @Param: PVSTR
+    // @DisplayName: Start heading pivot power
+    // @Description: Puissance maximale (en % de la direction) du pivot sur place vers le cap de depart du show. Gaz nuls : les deux moteurs tournent en sens oppose. Diminuer si le bateau depasse le cap, augmenter si le pivot est trop lent
+    // @Units: %
+    // @Range: 10 100
+    // @User: Advanced
+    AP_GROUPINFO("PVSTR", 7, ModeDroneShow, _trk_pvstr, 60.0f),
+
     AP_GROUPEND
 };
 
@@ -97,6 +113,9 @@ void ModeDroneShow::_exit()
 
 void ModeDroneShow::update()
 {
+    // ARBL : remis a vrai par hold_run() a chaque boucle tant que le pivot doit continuer
+    _pivot_active = false;
+
     switch (_stage) {
     case DroneShowModeStage::DroneShow_Init:
         initialization_run();
@@ -137,7 +156,12 @@ void ModeDroneShow::update()
         break;
     }
 
-    ModeGuided::update();
+    if (_pivot_active) {
+        // ARBL : pivot sur place, sans passer par le guidage (limite par ATC_STR_RAT_MAX)
+        pivot_output();
+    } else {
+        ModeGuided::update();
+    }
 }
 
 void ModeDroneShow::_set_stage(DroneShowModeStage value)
@@ -481,11 +505,18 @@ void ModeDroneShow::landing_run()
 // GUIDED classique (wp_nav + AP_OADijkstra si OA_TYPE != 0) au lieu d un cap+vitesse
 // direct qui ignorait les zones interdites. ModeGuided::update(), appele apres le
 // switch dans update(), pilote la navigation a chaque boucle.
+// ARBL : pivot sur place (attente au depart du show)
+#define ARBL_PIVOT_MAX_SPEED 0.25f   // m/s : au-dessus, on freine avant de pivoter
+#define ARBL_PIVOT_KP        1.5f    // % de direction par degre d ecart de cap
+#define ARBL_PIVOT_KD        0.8f    // % de direction par deg/s de rotation (amortissement)
+
 void ModeDroneShow::hold_start(const Location& target, float vmax)
 {
     _hold_target = target;
     _hold_active = true;
     _hold_announced = false;
+    _hold_show_heading = false;     // par defaut : cap d arrivee (fin de show, repli)
+    _hdg_correcting = false;
     _hold_last_check_ms = AP_HAL::millis();
     if (!set_desired_location(target)) {
         gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
@@ -510,6 +541,8 @@ void ModeDroneShow::hold_start_at_takeoff_position()
     }
     gcs().send_text(MAV_SEVERITY_WARNING, "Show: going to start point (%.0fm)", (double)d);
     hold_start(place, _trk_trvel.get());
+    // ARBL : au point de depart, le bateau s oriente dans le cap de depart du show
+    _hold_show_heading = true;
 }
 
 void ModeDroneShow::hold_run()
@@ -526,8 +559,16 @@ void ModeDroneShow::hold_run()
 
     if (!_hold_announced) {
         _hold_announced = true;
-        _hold_heading_cd = AP::ahrs().yaw_sensor;
-        gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
+        int32_t show_heading_cd;
+        if (_hold_show_heading && rover.g2.drone_show_manager.get_start_heading_cd(show_heading_cd)) {
+            // ARBL : cap de depart du show charge, le bateau s y aligne avant T0
+            _hold_heading_cd = show_heading_cd;
+            _hdg_correcting = true;
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position, start heading %d", (int)(show_heading_cd / 100));
+        } else {
+            _hold_heading_cd = AP::ahrs().yaw_sensor;
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
+        }
     }
 
     // ARBL : une fois "arrive", wp_nav ne redetecte plus jamais une derive (verrou
@@ -535,10 +576,17 @@ void ModeDroneShow::hold_run()
     // Sur une attente longue (plusieurs minutes entre deux scenes), on revalide la
     // position toutes les 2 s : si le bateau a derive, on relance la navigation
     // (evitement inclus) au lieu de rester immobile sans correction.
+    // ARBL : pas de relance de la navigation pendant un pivot vers le cap de depart
+    // (le bateau partait en arc au milieu du pivot) : on attend la fin du pivot.
+    if (_hold_show_heading && _hdg_correcting) {
+        _hold_last_check_ms = AP_HAL::millis();
+    }
     if (AP_HAL::millis() - _hold_last_check_ms > 2000) {
         _hold_last_check_ms = AP_HAL::millis();
         if (rover.current_loc.get_distance(_hold_target) > _trk_rstop.get()) {
             _hold_announced = false;
+            gcs().send_text(MAV_SEVERITY_INFO, "Show: drift %.1fm, back to start point",
+                            (double)rover.current_loc.get_distance(_hold_target));
             if (!set_desired_location(_hold_target)) {
                 gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
             }
@@ -551,7 +599,57 @@ void ModeDroneShow::hold_run()
     // de laisser le bateau tourner librement au vent/courant pendant l attente
     // (le cordon LED peut s enrouler autour du mat sur les longues phases d attente
     // du spectacle, ex. scene 2 : 13 min entre deux passages LED).
+    if (_hold_show_heading) {
+        // ARBL : attente au depart. Rotation sur place vers le cap de depart du show
+        // quand l ecart depasse SHTRK_HDGTOL, arret de la rotation sous le tiers de
+        // cette valeur (hysteresis : pas de va-et-vient permanent des moteurs).
+        const float tol_deg = MAX(_trk_hdgtol.get(), 1.0f);
+        const float err_deg = fabsf(wrap_180_cd((float)(_hold_heading_cd - AP::ahrs().yaw_sensor))) * 0.01f;
+        if (err_deg > tol_deg) {
+            if (!_hdg_correcting) {
+                gcs().send_text(MAV_SEVERITY_INFO, "Show: pivot to %d (err %d deg, %.2f m/s)",
+                                (int)(_hold_heading_cd / 100), (int)err_deg, (double)AP::ahrs().groundspeed());
+            }
+            _hdg_correcting = true;
+        } else if (err_deg < tol_deg / 3.0f) {
+            if (_hdg_correcting) {
+                gcs().send_text(MAV_SEVERITY_INFO, "Show: heading OK %d", (int)(AP::ahrs().yaw_sensor / 100));
+            }
+            _hdg_correcting = false;
+        }
+        if (_hdg_correcting && AP::ahrs().groundspeed() < ARBL_PIVOT_MAX_SPEED) {
+            // bateau arrete : pivot sur place (voir pivot_output)
+            _pivot_active = true;
+        } else {
+            // pas de correction, ou bateau encore lance : on freine d abord, cap fige
+            set_desired_turn_rate_and_speed(0, 0);
+        }
+        return;
+    }
     set_desired_heading_and_speed(_hold_heading_cd, 0.0f);
+}
+
+// ARBL : pivot sur place vers le cap de depart du show. Gaz nuls, direction seule :
+// sur un bateau a deux moteurs (skid steering) les moteurs tournent en sens oppose,
+// le bateau tourne sur lui-meme sans avancer. Commande proportionnelle a l ecart de
+// cap, amortie par la vitesse de rotation (freine avant d atteindre le cap),
+// saturee a SHTRK_PVSTR.
+void ModeDroneShow::pivot_output()
+{
+    const float err_deg = wrap_180_cd((float)(_hold_heading_cd - AP::ahrs().yaw_sensor)) * 0.01f;
+    const float rate_dps = degrees(AP::ahrs().get_yaw_rate_earth());
+    const float max_pct = constrain_float(_trk_pvstr.get(), 10.0f, 100.0f);
+    const float steer_pct = constrain_float(ARBL_PIVOT_KP * err_deg - ARBL_PIVOT_KD * rate_dps, -max_pct, max_pct);
+    g2.motors.set_throttle(0.0f);
+    g2.motors.set_steering(steer_pct * 45.0f, false);
+
+    // diagnostic : une ligne par seconde pendant le pivot
+    static uint32_t last_msg_ms = 0;
+    if (AP_HAL::millis() - last_msg_ms > 1000) {
+        last_msg_ms = AP_HAL::millis();
+        gcs().send_text(MAV_SEVERITY_INFO, "Show: pivot err %d rate %d steer %d pct",
+                        (int)err_deg, (int)rate_dps, (int)steer_pct);
+    }
 }
 
 void ModeDroneShow::landed_start()
