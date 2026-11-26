@@ -80,6 +80,12 @@ private:
     uint8_t _approach_tries = 0;        // nouvelles approches tentees (limite ARBL_APPROACH_TRIES)
     float _final_min_d = 1.0e6f;        // plus petite distance a s1 sur la ligne finale (m)
     void approach_start();
+    // ARBL : apprentissage continu de la vitesse de croisiere (charge variable : bande LED)
+    uint32_t _cruise_last_ms = 0;
+    uint32_t _cruise_msg_ms = 0;
+    float _cruise_spd_filt = 0.0f;
+    float _cruise_reported = 0.0f;
+    void cruise_adapt();
     bool build_arc(float radius, int8_t side, float hdg_rad, const Vector2f& boat_xy);
     bool arc_inside_fence();
     uint32_t _hold_last_check_ms = 0;

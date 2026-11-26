@@ -170,6 +170,63 @@ void ModeDroneShow::update()
     } else {
         ModeGuided::update();
     }
+
+    cruise_adapt();
+}
+
+// ARBL : apprentissage continu de la vitesse de croisiere. Le regulateur de vitesse
+// d ArduPilot part d une anticipation : gaz = vitesse voulue / CRUISE_SPEED x
+// CRUISE_THROTTLE, puis corrige l ecart (ATC_SPEED_P/I). Avec une charge (bande LED
+// remorquee), l anticipation est trop faible et la correction lente. En mode show,
+// des que le bateau avance a vitesse stable, on deduit des gaz reellement necessaires
+// la vitesse de croisiere correspondant a la charge du moment, et on recale
+// CRUISE_SPEED en douceur. Valeur en memoire vive seulement (non sauvegardee).
+#define ARBL_CRUISE_TAU      5.0f    // s : constante de temps de l apprentissage
+#define ARBL_CRUISE_MIN      0.3f    // m/s : bornes de CRUISE_SPEED appris
+#define ARBL_CRUISE_MAX      3.0f
+
+void ModeDroneShow::cruise_adapt()
+{
+    const uint32_t now = AP_HAL::millis();
+    if (!AP::arming().is_armed() || _pivot_active) {
+        _cruise_last_ms = 0;
+        return;
+    }
+    if (_cruise_last_ms == 0) {
+        _cruise_last_ms = now;
+        _cruise_spd_filt = AP::ahrs().groundspeed();
+        return;
+    }
+    const float dt = (now - _cruise_last_ms) * 0.001f;
+    _cruise_last_ms = now;
+    if (dt <= 0.0f || dt > 0.5f) {
+        return;
+    }
+
+    const float spd = AP::ahrs().groundspeed();
+    const float thr = g2.motors.get_throttle();                       // % (-100..100)
+    const float rot = fabsf(degrees(AP::ahrs().get_yaw_rate_earth()));
+    _cruise_spd_filt += (spd - _cruise_spd_filt) * MIN(dt / 1.0f, 1.0f);
+
+    // seulement en marche avant stable : gaz non satures, vitesse suffisante,
+    // pas de virage serre, pas d acceleration en cours
+    if (thr < 20.0f || thr > 95.0f || spd < 0.3f || rot > 15.0f ||
+        fabsf(spd - _cruise_spd_filt) > 0.1f || g.throttle_cruise.get() <= 0) {
+        return;
+    }
+
+    // vitesse qu on obtiendrait au gaz de croisiere avec la charge actuelle
+    const float echantillon = spd * (float)g.throttle_cruise.get() / thr;
+    float estime = g.speed_cruise.get();
+    estime += (echantillon - estime) * MIN(dt / ARBL_CRUISE_TAU, 1.0f);
+    estime = constrain_float(estime, ARBL_CRUISE_MIN, ARBL_CRUISE_MAX);
+    g.speed_cruise.set(estime);
+
+    if (fabsf(estime - _cruise_reported) > 0.05f && now - _cruise_msg_ms > 5000) {
+        _cruise_msg_ms = now;
+        _cruise_reported = estime;
+        gcs().send_text(MAV_SEVERITY_INFO, "Show: cruise speed learnt %.2f m/s", (double)estime);
+    }
 }
 
 void ModeDroneShow::_set_stage(DroneShowModeStage value)
