@@ -81,6 +81,14 @@ const AP_Param::GroupInfo ModeDroneShow::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("PVSTR", 7, ModeDroneShow, _trk_pvstr, 60.0f),
 
+    // @Param: APDIST
+    // @DisplayName: Start point approach distance
+    // @Description: Le bateau rejoint le point de depart du show en passant par un point situe APDIST metres derriere lui, sur l axe de depart : il arrive en ligne droite, deja oriente, sans tourner sur lui-meme. Raccourci automatiquement si ce point sort de la zone autorisee. 0 : trajet direct
+    // @Units: m
+    // @Range: 0 10
+    // @User: Advanced
+    AP_GROUPINFO("APDIST", 8, ModeDroneShow, _trk_apdist, 4.0f),
+
     AP_GROUPEND
 };
 
@@ -509,6 +517,9 @@ void ModeDroneShow::landing_run()
 #define ARBL_PIVOT_MAX_SPEED 0.25f   // m/s : au-dessus, on freine avant de pivoter
 #define ARBL_PIVOT_KP        1.5f    // % de direction par degre d ecart de cap
 #define ARBL_PIVOT_KD        0.8f    // % de direction par deg/s de rotation (amortissement)
+#define ARBL_PIVOT_MAX_DEG   30.0f   // ecart de cap max corrige par un pivot (bande LED) ; au-dela : nouvelle approche
+#define ARBL_APPROACH_TRIES  3       // nouvelles approches max avant de renoncer a corriger le cap
+#define ARBL_APPROACH_SWITCH 1.0f    // m : bascule vers s1 a cette distance de A (pas d arret en A)
 
 void ModeDroneShow::hold_start(const Location& target, float vmax)
 {
@@ -517,6 +528,7 @@ void ModeDroneShow::hold_start(const Location& target, float vmax)
     _hold_announced = false;
     _hold_show_heading = false;     // par defaut : cap d arrivee (fin de show, repli)
     _hdg_correcting = false;
+    _approach_active = false;
     _hold_last_check_ms = AP_HAL::millis();
     if (!set_desired_location(target)) {
         gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
@@ -541,14 +553,103 @@ void ModeDroneShow::hold_start_at_takeoff_position()
     }
     gcs().send_text(MAV_SEVERITY_WARNING, "Show: going to start point (%.0fm)", (double)d);
     hold_start(place, _trk_trvel.get());
-    // ARBL : au point de depart, le bateau s oriente dans le cap de depart du show
+    // ARBL : au point de depart, le bateau est dans le cap de depart du show
     _hold_show_heading = true;
+    _start_place = place;
+    _approach_tries = 0;
+    approach_start();
+}
+
+// ARBL : lance (ou relance) le trajet vers le point de depart du show en finissant par
+// une ligne droite dans l axe de depart : position actuelle -> A -> s1, A etant
+// SHTRK_APDIST derriere s1. Le virage se fait en avancant (WP_PIVOT_ANGLE 0) : pas de
+// rotation sur place, que la bande LED ne supporte pas.
+void ModeDroneShow::approach_start()
+{
+    _hold_target = _start_place;
+    _hold_announced = false;
+    _hdg_correcting = false;
+    _approach_active = false;
+    _hold_last_check_ms = AP_HAL::millis();
+
+    int32_t hdg_cd;
+    if (rover.g2.drone_show_manager.get_start_heading_cd(hdg_cd)) {
+        _hold_heading_cd = hdg_cd;
+        const float hdg_rad = radians(hdg_cd * 0.01f);
+        // position du bateau dans le repere de s1 (axe x = cap de depart)
+        const Vector2f ne = _start_place.get_distance_NE(rover.current_loc);
+        const float along = ne.x * cosf(hdg_rad) + ne.y * sinf(hdg_rad);      // > 0 : devant s1
+        const float lateral = -ne.x * sinf(hdg_rad) + ne.y * cosf(hdg_rad);
+        const float yaw_err_deg = fabsf(wrap_180_cd((float)(hdg_cd - AP::ahrs().yaw_sensor))) * 0.01f;
+        float dist = MAX(_trk_apdist.get(), 0.0f);
+
+        // deja derriere s1, dans l axe et oriente : ligne droite directe
+        const bool deja_aligne = along < -0.5f && along > -3.0f * MAX(dist, 1.0f) &&
+                                 fabsf(lateral) < 1.0f && yaw_err_deg < ARBL_PIVOT_MAX_DEG;
+
+        if (!deja_aligne && dist >= 1.0f) {
+            Location ap;
+            bool ap_ok = false;
+            while (dist >= 1.0f) {
+                ap = _start_place;
+                ap.offset_bearing(wrap_360(hdg_cd * 0.01f + 180.0f), dist);
+                ap_ok = true;
+#if AP_FENCE_ENABLED
+                AC_Fence *fence = AP::fence();
+                if (fence != nullptr && fence->enabled() && !fence->check_destination_within_fence(ap)) {
+                    ap_ok = false;
+                }
+#endif
+                if (ap_ok) {
+                    break;
+                }
+                dist *= 0.5f;   // point A hors zone (berge) : on le rapproche de s1
+            }
+            if (ap_ok && dist >= 1.0f) {
+                if (dist < _trk_apdist.get()) {
+                    gcs().send_text(MAV_SEVERITY_WARNING, "Show: approach shortened to %.1fm (fence)", (double)dist);
+                }
+                _approach_point = ap;
+                _approach_active = true;
+                if (!set_desired_location(ap, _start_place)) {
+                    gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: approach point rejected");
+                    _approach_active = false;
+                } else {
+                    set_desired_speed(_trk_trvel.get());
+                    gcs().send_text(MAV_SEVERITY_INFO, "Show: approach %.1fm behind start, heading %d",
+                                    (double)dist, (int)(hdg_cd / 100));
+                    return;
+                }
+            } else {
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: no approach point in fence, direct");
+            }
+        }
+    }
+
+    if (!set_desired_location(_start_place)) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
+    }
+    set_desired_speed(_trk_trvel.get());
 }
 
 void ModeDroneShow::hold_run()
 {
     if (!AP::arming().is_armed()) {
         _hold_active = false;
+        return;
+    }
+
+    if (_approach_active) {
+        // ARBL : en route vers A. On bascule vers s1 un peu avant A pour ne pas s y
+        // arreter : le bateau enchaine le virage puis la ligne droite finale.
+        if (rover.current_loc.get_distance(_approach_point) < ARBL_APPROACH_SWITCH || reached_destination()) {
+            _approach_active = false;
+            if (!set_desired_location(_start_place)) {
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
+            }
+            set_desired_speed(_trk_trvel.get());
+            gcs().send_text(MAV_SEVERITY_INFO, "Show: final line to start point");
+        }
         return;
     }
 
@@ -561,10 +662,12 @@ void ModeDroneShow::hold_run()
         _hold_announced = true;
         int32_t show_heading_cd;
         if (_hold_show_heading && rover.g2.drone_show_manager.get_start_heading_cd(show_heading_cd)) {
-            // ARBL : cap de depart du show charge, le bateau s y aligne avant T0
+            // ARBL : cap de depart du show charge, le bateau arrive normalement deja dans l axe
             _hold_heading_cd = show_heading_cd;
-            _hdg_correcting = true;
-            gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position, start heading %d", (int)(show_heading_cd / 100));
+            const float err_arrivee = fabsf(wrap_180_cd((float)(show_heading_cd - AP::ahrs().yaw_sensor))) * 0.01f;
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position, start heading %d (err %d)",
+                            (int)(show_heading_cd / 100), (int)err_arrivee);
+            _hdg_correcting = false;
         } else {
             _hold_heading_cd = AP::ahrs().yaw_sensor;
             gcs().send_text(MAV_SEVERITY_WARNING, "Show: in position");
@@ -576,17 +679,20 @@ void ModeDroneShow::hold_run()
     // Sur une attente longue (plusieurs minutes entre deux scenes), on revalide la
     // position toutes les 2 s : si le bateau a derive, on relance la navigation
     // (evitement inclus) au lieu de rester immobile sans correction.
-    // ARBL : pas de relance de la navigation pendant un pivot vers le cap de depart
-    // (le bateau partait en arc au milieu du pivot) : on attend la fin du pivot.
-    if (_hold_show_heading && _hdg_correcting) {
-        _hold_last_check_ms = AP_HAL::millis();
-    }
+    // ARBL : pendant un pivot vers le cap de depart, on tolere le double de RSTOP avant
+    // de relancer la navigation (sinon le bateau partait en arc au milieu du pivot).
+    const float derive_max = (_hold_show_heading && _hdg_correcting) ? 2.0f * _trk_rstop.get() : _trk_rstop.get();
     if (AP_HAL::millis() - _hold_last_check_ms > 2000) {
         _hold_last_check_ms = AP_HAL::millis();
-        if (rover.current_loc.get_distance(_hold_target) > _trk_rstop.get()) {
+        if (rover.current_loc.get_distance(_hold_target) > derive_max) {
             _hold_announced = false;
             gcs().send_text(MAV_SEVERITY_INFO, "Show: drift %.1fm, back to start point",
                             (double)rover.current_loc.get_distance(_hold_target));
+            if (_hold_show_heading) {
+                // ARBL : retour au depart par l arriere, pour y revenir dans l axe
+                approach_start();
+                return;
+            }
             if (!set_desired_location(_hold_target)) {
                 gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
             }
@@ -605,6 +711,23 @@ void ModeDroneShow::hold_run()
         // cette valeur (hysteresis : pas de va-et-vient permanent des moteurs).
         const float tol_deg = MAX(_trk_hdgtol.get(), 1.0f);
         const float err_deg = fabsf(wrap_180_cd((float)(_hold_heading_cd - AP::ahrs().yaw_sensor))) * 0.01f;
+        if (err_deg > ARBL_PIVOT_MAX_DEG) {
+            // ARBL : ecart trop grand pour un petit pivot (bande LED) : nouvelle approche
+            // par l arriere, en avancant. Au-dela de ARBL_APPROACH_TRIES, on ne corrige plus.
+            if (_approach_tries < ARBL_APPROACH_TRIES) {
+                _approach_tries++;
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: heading off by %d deg, new approach (%u/%u)",
+                                (int)err_deg, (unsigned)_approach_tries, (unsigned)ARBL_APPROACH_TRIES);
+                approach_start();
+                return;
+            }
+            if (_hdg_correcting) {
+                gcs().send_text(MAV_SEVERITY_WARNING, "Show: heading off by %d deg, no more correction", (int)err_deg);
+            }
+            _hdg_correcting = false;
+            set_desired_turn_rate_and_speed(0, 0);
+            return;
+        }
         if (err_deg > tol_deg) {
             if (!_hdg_correcting) {
                 gcs().send_text(MAV_SEVERITY_INFO, "Show: pivot to %d (err %d deg, %.2f m/s)",
@@ -614,6 +737,7 @@ void ModeDroneShow::hold_run()
         } else if (err_deg < tol_deg / 3.0f) {
             if (_hdg_correcting) {
                 gcs().send_text(MAV_SEVERITY_INFO, "Show: heading OK %d", (int)(AP::ahrs().yaw_sensor / 100));
+                _approach_tries = 0;
             }
             _hdg_correcting = false;
         }
