@@ -78,6 +78,7 @@ private:
     float _arc_switch_m = 1.0f;         // distance de bascule vers le point suivant
     bool _approach_active = false;      // en route sur l arc
     uint8_t _approach_tries = 0;        // nouvelles approches tentees (limite ARBL_APPROACH_TRIES)
+    float _final_min_d = 1.0e6f;        // plus petite distance a s1 sur la ligne finale (m)
     void approach_start();
     bool build_arc(float radius, int8_t side, float hdg_rad, const Vector2f& boat_xy);
     bool arc_inside_fence();

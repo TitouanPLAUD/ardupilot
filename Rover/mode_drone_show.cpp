@@ -642,6 +642,7 @@ void ModeDroneShow::approach_start()
     _approach_active = false;
     _arc_count = 0;
     _arc_idx = 0;
+    _final_min_d = 1.0e6f;
     _hold_last_check_ms = AP_HAL::millis();
 
     int32_t hdg_cd;
@@ -720,7 +721,21 @@ void ModeDroneShow::hold_run()
 
     if (!reached_destination()) {
         // navigation faite par ModeGuided::update() (sous-mode WP, evitement inclus)
-        return;
+        if (!_hold_show_heading) {
+            return;
+        }
+        // ARBL : depart du show. wp_nav ne declare l arrivee qu a WP_RADIUS du point :
+        // un bateau qui passait a cote de s1 faisait demi-tour pour s y placer pile.
+        // Ici, des que le bateau a depasse son point le plus proche de s1 en etant a
+        // moins de SHTRK_RSTOP, il s arrete la : il est dans la tolerance, il y reste.
+        const float d = rover.current_loc.get_distance(_hold_target);
+        _final_min_d = MIN(_final_min_d, d);
+        if (d < _trk_rstop.get() && d > _final_min_d + 0.1f) {
+            set_desired_turn_rate_and_speed(0, 0);
+            gcs().send_text(MAV_SEVERITY_INFO, "Show: %.1fm from start (< RSTOP), stopping here", (double)d);
+        } else {
+            return;
+        }
     }
 
     if (!_hold_announced) {
