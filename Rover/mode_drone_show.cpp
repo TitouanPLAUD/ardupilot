@@ -81,13 +81,13 @@ const AP_Param::GroupInfo ModeDroneShow::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("PVSTR", 7, ModeDroneShow, _trk_pvstr, 60.0f),
 
-    // @Param: APDIST
-    // @DisplayName: Start point approach distance
-    // @Description: Le bateau rejoint le point de depart du show en passant par un point situe APDIST metres derriere lui, sur l axe de depart : il arrive en ligne droite, deja oriente, sans tourner sur lui-meme. Raccourci automatiquement si ce point sort de la zone autorisee. 0 : trajet direct
+    // @Param: ARCRAD
+    // @DisplayName: Start point arrival arc radius
+    // @Description: Le bateau rejoint le point de depart du show par un arc de cercle de ce rayon, tangent a l axe de depart : il y arrive deja oriente, sans tourner sur lui-meme. Rayon reduit automatiquement si l arc sort de la zone autorisee. 0 : trajet direct
     // @Units: m
-    // @Range: 0 10
+    // @Range: 0 15
     // @User: Advanced
-    AP_GROUPINFO("APDIST", 8, ModeDroneShow, _trk_apdist, 4.0f),
+    AP_GROUPINFO("ARCRAD", 9, ModeDroneShow, _trk_arcrad, 5.0f),
 
     AP_GROUPEND
 };
@@ -519,7 +519,7 @@ void ModeDroneShow::landing_run()
 #define ARBL_PIVOT_KD        0.8f    // % de direction par deg/s de rotation (amortissement)
 #define ARBL_PIVOT_MAX_DEG   30.0f   // ecart de cap max corrige par un pivot (bande LED) ; au-dela : nouvelle approche
 #define ARBL_APPROACH_TRIES  3       // nouvelles approches max avant de renoncer a corriger le cap
-#define ARBL_APPROACH_SWITCH 1.0f    // m : bascule vers s1 a cette distance de A (pas d arret en A)
+#define ARBL_ARC_STEP_DEG    20.0f   // ecart angulaire entre deux points de l arc
 
 void ModeDroneShow::hold_start(const Location& target, float vmax)
 {
@@ -560,69 +560,126 @@ void ModeDroneShow::hold_start_at_takeoff_position()
     approach_start();
 }
 
-// ARBL : lance (ou relance) le trajet vers le point de depart du show en finissant par
-// une ligne droite dans l axe de depart : position actuelle -> A -> s1, A etant
-// SHTRK_APDIST derriere s1. Le virage se fait en avancant (WP_PIVOT_ANGLE 0) : pas de
-// rotation sur place, que la bande LED ne supporte pas.
+// ARBL : construit le trajet d arrivee sur s1 dans le repere local de s1
+// (x = axe de depart du show, y = a gauche). Cercle de rayon R tangent a l axe en s1,
+// centre du cote "side" (+1 gauche, -1 droite). Le bateau va en ligne droite jusqu au
+// point ou sa route est tangente au cercle, puis suit le cercle jusqu a s1 : il y arrive
+// en se deplacant selon +x, donc deja dans le cap de depart.
+bool ModeDroneShow::build_arc(float radius, int8_t side, float hdg_rad, const Vector2f& boat_xy)
+{
+    const Vector2f centre(0.0f, side * radius);
+    const Vector2f pc = boat_xy - centre;
+    const float d = pc.length();
+    if (d < radius * 1.05f) {
+        return false;       // bateau dans le cercle : pas de tangente possible de ce cote
+    }
+    // deux tangentes possibles ; on garde celle dont le sens de parcours mene a s1
+    const float beta = atan2f(pc.y, pc.x);
+    const float alpha = acosf(radius / d);
+    float a_t = 0.0f;
+    bool trouve = false;
+    for (int8_t k = -1; k <= 1; k += 2) {
+        const float a = beta + k * alpha;
+        const Vector2f t = centre + Vector2f(cosf(a), sinf(a)) * radius;
+        const Vector2f v = Vector2f(-sinf(a), cosf(a)) * (float)side;   // sens de parcours
+        if ((t - boat_xy) * v > 0.0f) {
+            a_t = a;
+            trouve = true;
+            break;
+        }
+    }
+    if (!trouve) {
+        return false;
+    }
+    // angle parcouru sur le cercle, dans le sens "side", jusqu a s1 (angle -side*pi/2)
+    const float a_fin = -side * M_PI_2;
+    float balayage = wrap_2PI(side * (a_fin - a_t));
+    const uint8_t n = constrain_int16((int16_t)ceilf(degrees(balayage) / ARBL_ARC_STEP_DEG), 1, ARC_MAX_PTS - 1);
+
+    // repere local -> Nord/Est
+    const Vector2f axe_avant(cosf(hdg_rad), sinf(hdg_rad));     // avant
+    const Vector2f axe_gauche(sinf(hdg_rad), -cosf(hdg_rad));   // gauche
+    _arc_count = 0;
+    for (uint8_t i = 0; i <= n; i++) {
+        const float a = a_t + side * balayage * i / n;
+        Vector2f p = centre + Vector2f(cosf(a), sinf(a)) * radius;
+        if (i == n) {
+            p.zero();       // dernier point : exactement s1
+        }
+        const Vector2f ne = axe_avant * p.x + axe_gauche * p.y;
+        Location loc = _start_place;
+        loc.offset(ne.x, ne.y);
+        _arc_pts[_arc_count++] = loc;
+    }
+    _arc_switch_m = constrain_float(radius * radians(ARBL_ARC_STEP_DEG) * 0.5f, 0.5f, 1.5f);
+    return true;
+}
+
+bool ModeDroneShow::arc_inside_fence()
+{
+#if AP_FENCE_ENABLED
+    AC_Fence *fence = AP::fence();
+    if (fence == nullptr || !fence->enabled()) {
+        return true;
+    }
+    for (uint8_t i = 0; i < _arc_count; i++) {
+        if (!fence->check_destination_within_fence(_arc_pts[i])) {
+            return false;
+        }
+    }
+#endif
+    return true;
+}
+
+// ARBL : lance (ou relance) le trajet vers le point de depart du show par un arc de
+// cercle tangent a l axe de depart (voir build_arc). Le bateau tourne en avancant
+// (WP_PIVOT_ANGLE 0) : pas de rotation sur place, que la bande LED ne supporte pas.
 void ModeDroneShow::approach_start()
 {
     _hold_target = _start_place;
     _hold_announced = false;
     _hdg_correcting = false;
     _approach_active = false;
+    _arc_count = 0;
+    _arc_idx = 0;
     _hold_last_check_ms = AP_HAL::millis();
 
     int32_t hdg_cd;
-    if (rover.g2.drone_show_manager.get_start_heading_cd(hdg_cd)) {
+    if (rover.g2.drone_show_manager.get_start_heading_cd(hdg_cd) && _trk_arcrad.get() >= 1.0f) {
         _hold_heading_cd = hdg_cd;
         const float hdg_rad = radians(hdg_cd * 0.01f);
-        // position du bateau dans le repere de s1 (axe x = cap de depart)
+        // position du bateau dans le repere de s1 (x = avant, y = gauche)
         const Vector2f ne = _start_place.get_distance_NE(rover.current_loc);
-        const float along = ne.x * cosf(hdg_rad) + ne.y * sinf(hdg_rad);      // > 0 : devant s1
-        const float lateral = -ne.x * sinf(hdg_rad) + ne.y * cosf(hdg_rad);
+        const Vector2f boat_xy(ne.x * cosf(hdg_rad) + ne.y * sinf(hdg_rad),
+                               ne.x * sinf(hdg_rad) - ne.y * cosf(hdg_rad));
         const float yaw_err_deg = fabsf(wrap_180_cd((float)(hdg_cd - AP::ahrs().yaw_sensor))) * 0.01f;
-        float dist = MAX(_trk_apdist.get(), 0.0f);
 
         // deja derriere s1, dans l axe et oriente : ligne droite directe
-        const bool deja_aligne = along < -0.5f && along > -3.0f * MAX(dist, 1.0f) &&
-                                 fabsf(lateral) < 1.0f && yaw_err_deg < ARBL_PIVOT_MAX_DEG;
+        const bool deja_aligne = boat_xy.x < -0.5f && fabsf(boat_xy.y) < 1.0f && yaw_err_deg < ARBL_PIVOT_MAX_DEG;
 
-        if (!deja_aligne && dist >= 1.0f) {
-            Location ap;
-            bool ap_ok = false;
-            while (dist >= 1.0f) {
-                ap = _start_place;
-                ap.offset_bearing(wrap_360(hdg_cd * 0.01f + 180.0f), dist);
-                ap_ok = true;
-#if AP_FENCE_ENABLED
-                AC_Fence *fence = AP::fence();
-                if (fence != nullptr && fence->enabled() && !fence->check_destination_within_fence(ap)) {
-                    ap_ok = false;
+        if (!deja_aligne) {
+            // cote du bateau d abord (trajet le plus court), puis l autre ; rayon divise
+            // par deux tant que l arc sort de la zone autorisee
+            const int8_t cote = boat_xy.y >= 0.0f ? 1 : -1;
+            for (float r = _trk_arcrad.get(); r >= 1.0f; r *= 0.5f) {
+                for (int8_t essai = 0; essai < 2; essai++) {
+                    const int8_t side = essai == 0 ? cote : -cote;
+                    if (build_arc(r, side, hdg_rad, boat_xy) && arc_inside_fence()) {
+                        _approach_active = true;
+                        _arc_idx = 0;
+                        if (!set_desired_location(_arc_pts[0])) {
+                            gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: arc point rejected");
+                            _approach_active = false;
+                            break;
+                        }
+                        set_desired_speed(_trk_trvel.get());
+                        gcs().send_text(MAV_SEVERITY_INFO, "Show: arc approach R=%.1fm %s, %u pts, heading %d",
+                                        (double)r, side > 0 ? "left" : "right", (unsigned)_arc_count, (int)(hdg_cd / 100));
+                        return;
+                    }
                 }
-#endif
-                if (ap_ok) {
-                    break;
-                }
-                dist *= 0.5f;   // point A hors zone (berge) : on le rapproche de s1
             }
-            if (ap_ok && dist >= 1.0f) {
-                if (dist < _trk_apdist.get()) {
-                    gcs().send_text(MAV_SEVERITY_WARNING, "Show: approach shortened to %.1fm (fence)", (double)dist);
-                }
-                _approach_point = ap;
-                _approach_active = true;
-                if (!set_desired_location(ap, _start_place)) {
-                    gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: approach point rejected");
-                    _approach_active = false;
-                } else {
-                    set_desired_speed(_trk_trvel.get());
-                    gcs().send_text(MAV_SEVERITY_INFO, "Show: approach %.1fm behind start, heading %d",
-                                    (double)dist, (int)(hdg_cd / 100));
-                    return;
-                }
-            } else {
-                gcs().send_text(MAV_SEVERITY_WARNING, "Show: no approach point in fence, direct");
-            }
+            gcs().send_text(MAV_SEVERITY_WARNING, "Show: no arc inside fence, direct");
         }
     }
 
@@ -640,17 +697,25 @@ void ModeDroneShow::hold_run()
     }
 
     if (_approach_active) {
-        // ARBL : en route vers A. On bascule vers s1 un peu avant A pour ne pas s y
-        // arreter : le bateau enchaine le virage puis la ligne droite finale.
-        if (rover.current_loc.get_distance(_approach_point) < ARBL_APPROACH_SWITCH || reached_destination()) {
-            _approach_active = false;
-            if (!set_desired_location(_start_place)) {
-                gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: hold target rejected");
+        // ARBL : sur l arc. On passe au point suivant un peu avant d atteindre le point
+        // courant, pour ne jamais s arreter : le bateau decrit l arc en continu.
+        const bool dernier = (_arc_idx + 1 >= _arc_count);
+        if (!dernier && (rover.current_loc.get_distance(_arc_pts[_arc_idx]) < _arc_switch_m || reached_destination())) {
+            _arc_idx++;
+            if (!set_desired_location(_arc_pts[_arc_idx])) {
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Show: arc point rejected");
             }
             set_desired_speed(_trk_trvel.get());
-            gcs().send_text(MAV_SEVERITY_INFO, "Show: final line to start point");
+            if (_arc_idx + 1 >= _arc_count) {
+                gcs().send_text(MAV_SEVERITY_INFO, "Show: end of arc, start point ahead");
+            }
+            return;
         }
-        return;
+        if (!dernier) {
+            return;
+        }
+        // dernier point (s1) : on termine comme une arrivee normale
+        _approach_active = false;
     }
 
     if (!reached_destination()) {
